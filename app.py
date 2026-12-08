@@ -5,6 +5,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from database import db
 from models import User, File
 from services.client import Client
+from services.storage import get_storage_stats
+
 
 app = Flask(__name__)
 app.secret_key = "123"
@@ -29,7 +31,8 @@ def dashboard():
         session.clear()
         return redirect(url_for("auth"))
 
-    return render_template("dashboard.html", user=info, role=client.get_role_string())
+
+    return render_template("dashboard.html", user=info, role=client.get_role_string(), stats=get_storage_stats())
 
 @app.route("/auth", methods=["GET", "POST"])
 def auth():
@@ -74,10 +77,7 @@ def sign_up():
         if existing_user:
             return render_template("auth_sign_up.html",error="Username already exists"), 409
 
-        user = User(
-            username=username,
-            password_hash=generate_password_hash(password),
-        )
+        user = User(username=username,password_hash=generate_password_hash(password))
 
         db.session.add(user)
         db.session.commit()
@@ -96,8 +96,20 @@ def files():
     if "user_id" not in session:
         return redirect(url_for("auth"))
 
-    print(session["user_id"])
-    return render_template("files.html") 
+    client = Client(db, session["user_id"])
+    info = client.get_info()
+
+    if info is None:
+        session.clear()
+        return redirect(url_for("auth"))
+
+    return render_template(
+        "files.html",
+        user=info,
+        role=client.get_role_string(),
+        folders=[],
+        files=[]
+    )
 
 if __name__ == "__main__":
     socketio.run(app=app, debug=True)
