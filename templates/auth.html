@@ -1,79 +1,54 @@
-<!DOCTYPE html>
+﻿{% from "components.html" import icon, csrf_field %}
+<!doctype html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Host It Anyware - Sign In</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ 'Create account' if register else 'Sign in' }} | Host It Anyware</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
 </head>
-
 <body>
+    {% include "icons.html" %}
     <main class="auth-layout">
-        <section class="intro" aria-label="Host It Anyware introduction">
-            <div class="brand">
-                <span class="brand-icon"><svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="3" y="3" width="18" height="8" rx="2" />
-                        <rect x="3" y="13" width="18" height="8" rx="2" />
-                        <path d="M7 7h.01M7 17h.01M11 7h6M11 17h6" />
-                    </svg></span>
-                <span>Host It Anyware<small>PERSONAL CLOUD</small></span>
-            </div>
+        <section class="intro" aria-label="Host It Anyware">
+            <div class="brand"><span class="brand-icon">{{ icon('server') }}</span> Host It Anyware</div>
             <div class="intro-content">
-                <p class="eyebrow">YOUR HARDWARE. YOUR DATA.</p>
                 <h1>Your files.<br><span>Your own cloud.</span></h1>
-                <p class="description">Access and manage your files from any device connected to your local network.</p>
-                <div class="network"><span class="status-dot"></span> Self-hosted storage server</div>
+                <p class="description">Access and manage your files from devices on your local network.</p>
             </div>
-            <footer>Host It Anyware &middot; Self-hosted file management</footer>
         </section>
-
         <section class="auth-section">
             <div class="auth-card">
-                <span class="login-icon"><svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="5" y="10" width="14" height="11" rx="2" />
-                        <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
-                    </svg></span>
-                <p class="eyebrow">ACCOUNT ACCESS</p>
-                <h2>Welcome back.</h2>
-                <p class="subtitle">Sign in to access your storage dashboard.</p>
-                {% if error %}
-                <div class="error" role="alert">{{ error }}</div>
-                {% endif %}
-                <form action="{{ url_for('auth') }}" method="POST" class="auth-form">
-                    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%
-                    endif %}
+                <span class="login-icon">{{ icon('shield') }}</span>
+                <h2>{{ 'Create your account' if register else 'Sign in' }}</h2>
+                {% for message in get_flashed_messages() %}<div class="notice" role="status">{{ message }}</div>{% endfor %}
+                {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+                <form action="{{ url_for('sign_up' if register else 'auth') }}" method="post" class="auth-form">
+                    {{ csrf_field() }}
                     <div class="field">
                         <label for="username">Username</label>
-                        <div class="input-wrap">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <circle cx="12" cy="8" r="4" />
-                                <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
-                            </svg>
-                            <input id="username" type="text" name="username" placeholder="Enter your username"
-                                autocomplete="username" required>
-                        </div>
+                        <div class="input-wrap"><input id="username" name="username" value="{{ username|default('') }}" maxlength="80" autocomplete="username" required></div>
                     </div>
                     <div class="field">
-                        <label for="password">Password</label>
-                        <div class="input-wrap">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <rect x="5" y="10" width="14" height="11" rx="2" />
-                                <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
-                            </svg>
-                            <input id="password" type="password" name="password" placeholder="Enter your password"
-                                autocomplete="current-password" required>
-                        </div>
+                        <label for="password">Password{% if register %} <small>(10–256 characters)</small>{% endif %}</label>
+                        <div class="input-wrap"><input id="password" name="password" type="password" maxlength="256" {% if register %}minlength="10"{% endif %}
+                            autocomplete="{{ 'new-password' if register else 'current-password' }}" required></div>
                     </div>
-                    <button class="primary-button" type="submit">Sign in <span aria-hidden="true">&rarr;</span></button>
+                    {% if register %}
+                    <div class="field">
+                        <label for="password_verify">Confirm password</label>
+                        <div class="input-wrap"><input id="password_verify" name="password_verify" type="password" maxlength="256" autocomplete="new-password" required></div>
+                    </div>
+                    {% endif %}
+                    <button class="primary-button" type="submit">{{ 'Create account' if register else 'Sign in' }}</button>
                 </form>
                 <div class="separator"></div>
-                <p class="signup">Don't have an account? <a href="{{ url_for('sign_up') }}">Create an account</a></p>
+                <p class="signup">
+                    {% if register %}Already have an account? <a href="{{ url_for('auth') }}">Sign in</a>
+                    {% else %}New to this server? <a href="{{ url_for('sign_up') }}">Create an account</a>{% endif %}
+                </p>
             </div>
-            <p class="bottom-note">Host It Anyware / Account authentication</p>
         </section>
-        
     </main>
 </body>
-
 </html>

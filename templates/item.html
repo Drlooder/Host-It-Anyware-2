@@ -1,0 +1,30 @@
+﻿{% extends "base.html" %}
+{% from "components.html" import icon, csrf_field %}
+{% block content %}
+<a class="back-link" href="{{ back_url }}">{{ icon('arrow') }} Back to folder</a>
+<section class="welcome"><div><h1>{{ item.name }}</h1><p>{{ area_title }} / {{ item.path }}</p></div></section>
+<div class="details-grid">
+    {% if scope != 'all' %}
+    <section class="panel">
+        <div class="panel-heading"><h2>Rename or move</h2></div>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <label>Name <input name="name" value="{{ item.name }}" maxlength="255" required></label>
+            <label>Destination folder <input name="destination" value="{{ folder }}" aria-describedby="destination-help"></label>
+            <p id="destination-help">Enter a path from this storage area’s root, such as Photos/2026. Leave it blank to move to the root. The destination folder must exist.</p>
+            <button class="primary-button" name="action" value="move">Save changes</button>
+        </form>
+    </section>
+    {% endif %}
+    <section class="panel">
+        <div class="panel-heading"><h2>Delete {{ 'folder' if item.directory else 'file' }}</h2></div>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <label class="check"><input type="checkbox" name="confirm" value="yes" required>
+                Permanently delete {{ 'this folder and everything inside it' if item.directory else 'this file' }}.
+            </label>
+            <button class="delete-button" name="action" value="delete">Confirm deletion</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

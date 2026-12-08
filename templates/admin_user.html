@@ -1,0 +1,33 @@
+﻿{% extends "base.html" %}
+{% from "components.html" import icon, csrf_field %}
+{% block content %}
+<a class="back-link" href="{{ url_for('admin') }}">{{ icon('arrow') }} Back to administration</a>
+<section class="welcome"><div><h1>{{ target.username }}</h1><p>{{ target.rank }} · {{ target.uuid_4 }}</p></div></section>
+<div class="details-grid">
+    <section class="panel">
+        <div class="panel-heading"><h2>Change role</h2></div>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <input type="hidden" name="target_uuid" value="{{ target.uuid_4 }}">
+            <label>Rank
+                <select name="role" required>
+                    {% if target.role not in [0, 1] %}<option value="" selected disabled>{{ target.rank }} (current)</option>{% endif %}
+                    {% for role in [0, 1] %}<option value="{{ role }}"{% if role == target.role %} selected{% endif %}>{{ roles[role] }}</option>{% endfor %}
+                </select>
+            </label>
+            <p>Changing the role signs this user out of all devices.</p>
+            <button class="secondary-button" name="action" value="role">Save role</button>
+        </form>
+    </section>
+    <section class="panel">
+        <div class="panel-heading"><h2>Delete account</h2></div>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <input type="hidden" name="target_uuid" value="{{ target.uuid_4 }}">
+            <p>This revokes the user’s sessions and removes the account. Its UUID directory stays available to administrators.</p>
+            <label>Type {{ target.username }} to confirm <input name="confirm" maxlength="80" autocomplete="off" required></label>
+            <button class="delete-button" name="action" value="delete">Delete account</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

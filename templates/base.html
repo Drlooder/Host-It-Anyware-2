@@ -1,0 +1,56 @@
+﻿{% from "components.html" import icon, csrf_field %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page_title }} | Host It Anyware</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
+    {% if g.user %}<script src="{{ url_for('static', filename='js/workspace.js') }}" defer></script>{% endif %}
+</head>
+<body{% if g.user %} data-presence="{{ url_for('presence') }}"{% endif %}>
+    {% include "icons.html" %}
+    <div class="layout{% if not g.user %} single-layout{% endif %}">
+        {% if g.user %}
+        <aside class="sidebar">
+            <a class="brand" href="{{ url_for('dashboard') }}">
+                <span class="brand-icon">{{ icon('server') }}</span>
+                <span>Host It Anyware</span>
+            </a>
+            <nav aria-label="Workspace">
+                <a class="nav-link{% if request.endpoint == 'dashboard' %} active{% endif %}" href="{{ url_for('dashboard') }}">{{ icon('dashboard') }} Overview</a>
+                <a class="nav-link{% if scope == 'personal' %} active{% endif %}" href="{{ url_for('files') }}">{{ icon('folder') }} My files</a>
+                {% if g.shared_enabled %}
+                <a class="nav-link{% if scope == 'shared' %} active{% endif %}" href="{{ url_for('files', scope='shared') }}">{{ icon('folder') }} Shared files</a>
+                {% endif %}
+                {% if g.user.is_admin %}
+                <a class="nav-link{% if scope == 'all' or request.endpoint == 'admin' or request.endpoint == 'admin_user' %} active{% endif %}" href="{{ url_for('admin') }}">{{ icon('shield') }} Administration</a>
+                {% endif %}
+            </nav>
+            <form class="sidebar-bottom" action="{{ url_for('logout') }}" method="post">
+                {{ csrf_field() }}
+                <button class="nav-link logout" type="submit">{{ icon('logout') }} Sign out</button>
+            </form>
+        </aside>
+        {% endif %}
+        <main class="main">
+            <header class="topbar">
+                <span class="breadcrumb">{% if g.user %}{{ page_title }}{% else %}Host It Anyware{% endif %}</span>
+                {% if g.user %}
+                <div class="account">
+                    <span class="rank{% if g.user.is_admin %} rank-admin{% endif %}">{{ g.user.rank }}</span>
+                    <span class="account-name" title="{{ g.user.username }}">{{ g.user.username }}</span>
+                </div>
+                {% endif %}
+            </header>
+            <div class="content">
+                {% for category, message in get_flashed_messages(with_categories=true) %}
+                <div class="message{% if category == 'error' %} error{% endif %}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</div>
+                {% endfor %}
+                {% block content %}{% endblock %}
+            </div>
+        </main>
+    </div>
+</body>
+</html>
+

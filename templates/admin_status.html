@@ -1,0 +1,28 @@
+﻿{% from "components.html" import disk_cards %}
+<section aria-labelledby="monitor-heading">
+    <div class="section-heading"><h2 id="monitor-heading">Server resources</h2></div>
+    {{ disk_cards(stats) }}
+    <div class="metrics section-gap">
+        <article class="metric"><div class="metric-label">CPU usage</div><strong>{{ cpu }}%</strong><progress value="{{ cpu }}" max="100" aria-label="CPU usage"></progress></article>
+        <article class="metric"><div class="metric-label">RAM usage</div><strong>{{ ram }}%</strong><progress value="{{ ram }}" max="100" aria-label="RAM usage"></progress><p>{{ ram_summary }}</p></article>
+        <article class="metric"><div class="metric-label">Recently connected users</div><strong>{{ recent_users|length }}</strong><p>Activity in the past two minutes</p></article>
+    </div>
+</section>
+<section class="section-block" aria-labelledby="sessions-heading">
+    <div class="section-heading"><h2 id="sessions-heading">Active sessions</h2><span>{{ sessions|length }} signed in</span></div>
+    <div class="file-table-wrap">
+        <table class="file-table file-list">
+            <thead><tr><th scope="col">Username</th><th scope="col">Address</th><th scope="col">Last seen</th><th scope="col">Expires</th></tr></thead>
+            <tbody>
+                {% for login, user in sessions %}
+                <tr>
+                    <td data-label="Username">{{ user.username }}</td>
+                    <td data-label="Address">{{ login.address }}</td>
+                    <td data-label="Last seen">{{ login.last_seen|timestamp }}</td>
+                    <td data-label="Expires">{{ login.expires_at|timestamp }}</td>
+                </tr>
+                {% else %}<tr><td colspan="4">No active sessions.</td></tr>{% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>

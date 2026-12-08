@@ -1,104 +1,299 @@
-import shutil
-from pathlib import Path
-from uuid import UUID
-from werkzeug.utils import secure_filename
+﻿from contextlib import contextmanager
 from datetime import datetime
+import logging
+import os
+from pathlib import Path, PureWindowsPath
+import shutil
+import stat
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from uuid import UUID, uuid4
 
 
-STORAGE_PATH = Path(__file__).resolve().parent.parent / "storage"
-STORAGE_PATH.mkdir(exist_ok=True)
+SHARED = "shared"
+CHUNK_SIZE = 1024 * 1024
+STAGING = ".hostit-staging"
+LOG = logging.getLogger(__name__)
+WINDOWS_DEVICES = {
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"),
+}
 
 
-def get_storage_stats():
-    total, used, free = shutil.disk_usage(STORAGE_PATH)
-
-    return {
-        "total": f"{total / 1024**3:.2f} GiB",
-        "used": f"{used / 1024**3:.2f} GiB",
-        "free": f"{free / 1024**3:.2f} GiB",
-        "percent": round(used / total * 100, 2)
-    }
-
-
-def get_user_directory(user_uuid):
-    user_uuid = str(UUID(str(user_uuid)))
-
-    path = STORAGE_PATH / user_uuid
-
-    if path.is_symlink():
-        raise ValueError("Invalid storage directory")
-
-    path.mkdir(exist_ok=True)
-
-    return path
+def validate_name(name):
+    """Use names that can safely be moved between Windows and Linux."""
+    if (
+        not name or name != name.strip() or name.endswith(".")
+        or len(name.encode("utf-8")) > 255
+        or any(char in '<>:"/\\|?*' or ord(char) < 32 or ord(char) == 127 for char in name)
+        or name.split(".", 1)[0].rstrip().upper() in WINDOWS_DEVICES
+    ):
+        raise ValueError("Use a valid file or folder name without reserved characters.")
+    return name
 
 
-def get_file_path(user_uuid, filename):
-    name = secure_filename(filename)
-
-    if not name:
-        raise ValueError("Invalid filename")
-
-    path = get_user_directory(user_uuid) / name
-
-    if path.is_symlink():
-        raise ValueError("Invalid file path")
-
-    return path
+def area_key(value):
+    if value == SHARED:
+        return value
+    try:
+        if value == str(UUID(value)):
+            return value
+    except (ValueError, TypeError, AttributeError):
+        pass
+    raise ValueError("Invalid storage area.")
 
 
-def upload_file(user_uuid, file):
-    path = get_file_path(user_uuid, file.filename)
-
-    with path.open("xb") as destination:
-        file.save(destination)
-
-    return path.name
+def format_size(size):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if size < 1024 or unit == "PiB":
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
 
 
-def delete_file(user_uuid, filename):
-    path = get_file_path(user_uuid, filename)
-
-    if not path.is_file():
-        raise FileNotFoundError(filename)
-
-    path.unlink()
-
-    return True
-
-
-def update_file(user_uuid, filename, new_filename):
-    old_path = get_file_path(user_uuid, filename)
-    new_path = get_file_path(user_uuid, new_filename)
-
-    if not old_path.is_file():
-        raise FileNotFoundError(filename)
-
-    if new_path.exists():
-        raise FileExistsError(new_filename)
-
-    old_path.rename(new_path)
-
-    return new_path.name
+def _checked_stat(path):
+    info = path.lstat()
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)
+    ):
+        raise ValueError("Linked files and folders are unavailable.")
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        raise ValueError("This type of filesystem entry is unavailable.")
+    return info
 
 
+def validate_root(value, project, default_root, instance):
+    path = Path(value)
+    if not path.is_absolute() or PureWindowsPath(str(path)).drive.startswith("\\"):
+        raise ValueError("Enter the absolute path to a local storage directory.")
+    _checked_stat(path)
+    resolved = path.resolve(strict=True)
+    if not resolved.is_dir():
+        raise ValueError("The storage path must be a directory.")
+    if resolved != default_root and (
+        resolved.is_relative_to(project) or project.is_relative_to(resolved)
+        or resolved.is_relative_to(instance) or instance.is_relative_to(resolved)
+    ):
+        raise ValueError("Choose a dedicated directory outside the application and database folders.")
+    return resolved
 
-def get_files(user_uuid):
-    directory = get_user_directory(user_uuid)
-    files = []
 
-    for file in directory.iterdir():
-        if file.is_symlink() or not file.is_file():
-            continue
+class Storage:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.lock = RLock()
 
-        stats = file.stat()
+    def _check_root(self):
+        try:
+            info = _checked_stat(self.root)
+        except FileNotFoundError as error:
+            raise OSError("The configured storage directory is unavailable.") from error
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("The configured storage path is no longer a directory.")
 
-        files.append({
-            "name": file.name,
-            "size": f"{stats.st_size / 1024:.2f} KiB",
-            "modified": datetime.fromtimestamp(
-                stats.st_mtime
-            ).strftime("%Y-%m-%d %H:%M")
-        })
+    def _area(self, key, create=False):
+        self._check_root()
+        root = self.root / area_key(key)
+        if create:
+            root.mkdir(exist_ok=True, mode=0o700)
+        if not stat.S_ISDIR(_checked_stat(root).st_mode):
+            raise NotADirectoryError(root)
+        return root
 
-    return files
+    def ensure_area(self, key):
+        with self.lock:
+            self._area(key, create=True)
+
+    def _locate(self, key, relative):
+        root = self._area(key)
+        path = root
+        info = _checked_stat(path)
+        if relative:
+            for part in relative.split("/"):
+                path /= validate_name(part)
+                info = _checked_stat(path)
+        return path, info
+
+    def _directory(self, key, folder):
+        path, info = self._locate(key, folder)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(path)
+        return path
+
+    def check_directory(self, key, folder):
+        with self.lock:
+            self._directory(key, folder)
+
+    def _entries(self, path):
+        for child in path.iterdir():
+            try:
+                validate_name(child.name)
+                yield child, _checked_stat(child)
+            except (ValueError, FileNotFoundError):
+                continue
+
+    def area_keys(self):
+        with self.lock:
+            self._check_root()
+            keys = []
+            for path, info in self._entries(self.root):
+                if stat.S_ISDIR(info.st_mode):
+                    try:
+                        keys.append(area_key(path.name))
+                    except ValueError:
+                        continue
+            return sorted(keys)
+
+    def _details(self, path, relative, info, count=None):
+        directory = stat.S_ISDIR(info.st_mode)
+        return {
+            "name": path.name,
+            "path": relative,
+            "directory": directory,
+            "count": count,
+            "size": format_size(info.st_size) if not directory else None,
+            "modified": datetime.fromtimestamp(info.st_mtime).astimezone(),
+        }
+
+    def list(self, key, folder):
+        with self.lock:
+            parent = self._directory(key, folder)
+            items = []
+            for path, info in self._entries(parent):
+                count = None
+                if stat.S_ISDIR(info.st_mode):
+                    try:
+                        count = sum(1 for _ in self._entries(path))
+                    except PermissionError:
+                        pass
+                relative = f"{folder}/{path.name}" if folder else path.name
+                items.append(self._details(path, relative, info, count))
+            return sorted(items, key=lambda item: (not item["directory"], item["name"].casefold()))
+
+    def item(self, key, relative):
+        with self.lock:
+            path, info = self._locate(key, relative)
+            return self._details(path, relative, info)
+
+    def create_folder(self, key, folder, name):
+        with self.lock:
+            target = self._directory(key, folder) / validate_name(name)
+            target.mkdir(mode=0o700)
+
+    def _staging(self):
+        self._check_root()
+        stage = self.root / STAGING
+        stage.mkdir(exist_ok=True, mode=0o700)
+        if not stat.S_ISDIR(_checked_stat(stage).st_mode):
+            raise NotADirectoryError(stage)
+        return stage
+
+    @contextmanager
+    def server_lock(self):
+        """Allow one serving process per storage directory and clear interrupted uploads."""
+        stage = self._staging()
+        path = stage / "server.lock"
+        if os.path.lexists(path):
+            _checked_stat(path)
+        with path.open("a+b") as marker:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    marker.seek(0)
+                    msvcrt.locking(marker.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise OSError("The storage directory is already in use or could not be locked.") from error
+            for file in stage.glob("upload-*"):
+                if stat.S_ISREG(file.lstat().st_mode):
+                    file.unlink()
+            yield
+
+    def upload(self, key, folder, name, stream, max_bytes, on_publish):
+        name = validate_name(name)
+        with self.lock:
+            directory = self._directory(key, folder)
+            original = directory.stat()
+            target = directory / name
+            if os.path.lexists(target):
+                raise FileExistsError(target)
+            temporary = NamedTemporaryFile(dir=self._staging(), prefix="upload-", delete=False)
+            partial = Path(temporary.name)
+        try:
+            with temporary:
+                written = 0
+                while chunk := stream.read(CHUNK_SIZE):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise UploadTooLarge
+                    temporary.write(chunk)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            with self.lock:
+                on_publish()
+                if not os.path.samestat(original, self._directory(key, folder).stat()):
+                    raise FileNotFoundError("The destination folder changed during upload.")
+                if os.name == "nt":
+                    partial.rename(target)
+                else:
+                    os.link(partial, target)
+                    partial.unlink()
+        finally:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                LOG.exception("Could not remove an upload temporary file.")
+
+    @contextmanager
+    def download_path(self, key, relative):
+        with self.lock:
+            path, info = self._locate(key, relative)
+            if not stat.S_ISREG(info.st_mode):
+                raise FileNotFoundError(path)
+            yield path
+
+    def move(self, key, relative, folder, name):
+        with self.lock:
+            source, info = self._locate(key, relative)
+            destination = self._directory(key, folder) / validate_name(name)
+            if str(source) == str(destination):
+                return
+            if stat.S_ISDIR(info.st_mode) and destination.is_relative_to(source):
+                raise ValueError("A folder cannot be moved into itself.")
+            if os.path.lexists(destination):
+                raise FileExistsError(destination)
+            source.rename(destination)
+
+    def delete(self, key, relative):
+        with self.lock:
+            path, info = self._locate(key, relative)
+            if not stat.S_ISDIR(info.st_mode):
+                path.unlink()
+                return True
+            retired = self._staging() / f"delete-{uuid4().hex}"
+            path.rename(retired)
+        try:
+            shutil.rmtree(retired)
+        except OSError:
+            LOG.exception("A removed folder needs cleanup under %s.", retired)
+            return False
+        return True
+
+    def stats(self):
+        self._check_root()
+        total, used, available = shutil.disk_usage(self.root)
+        return {
+            "total": format_size(total),
+            "used": format_size(used),
+            "free": format_size(available),
+            "percent": round(100 * used / total, 1) if total else 0,
+        }
+
+
+class UploadTooLarge(ValueError):
+    pass

@@ -1,0 +1,15 @@
+﻿{% extends "base.html" %}
+{% from "components.html" import icon %}
+{% set scope = 'all' %}
+{% block content %}
+<section class="welcome"><div><h1>All server files</h1><p>Browse storage by account or open shared and unassigned directories.</p></div></section>
+{% if areas %}
+<div class="folder-grid">
+    {% for key, title in areas %}
+    <a class="folder-card" href="{{ url_for('files', scope='all', area=key) }}">
+        {{ icon('folder') }}<strong>{{ title }}</strong><span>{{ key }}</span>
+    </a>
+    {% endfor %}
+</div>
+{% else %}<div class="empty-state">No storage directories are available.</div>{% endif %}
+{% endblock %}

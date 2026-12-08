@@ -1,0 +1,81 @@
+﻿{% extends "base.html" %}
+{% from "components.html" import icon, csrf_field %}
+{% block content %}
+<section class="welcome">
+    <div><h1>Administration</h1><p>Manage accounts, storage, and server activity.</p></div>
+    <a class="primary-button" href="{{ url_for('files', scope='all') }}">{{ icon('server') }} All server files</a>
+</section>
+<div data-live-status="{{ url_for('live_status') }}">
+    {% include "admin_status.html" %}
+</div>
+<section class="section-block" aria-labelledby="users-heading">
+    <div class="section-heading"><h2 id="users-heading">Registered users</h2><span>{{ users|length }} accounts</span></div>
+    <div class="file-table-wrap">
+        <table class="file-table file-list">
+            <thead><tr><th scope="col">Username</th><th scope="col">Rank</th><th scope="col">Storage UUID</th><th scope="col">Actions</th></tr></thead>
+            <tbody>
+                {% for user in users %}
+                <tr>
+                    <td data-label="Username"><strong>{{ user.username }}</strong>{% if user.id == g.user.id %} (you){% endif %}</td>
+                    <td data-label="Rank">{{ user.rank }}</td>
+                    <td data-label="Storage UUID"><code>{{ user.uuid_4 }}</code></td>
+                    <td data-label="Actions">
+                        <div class="file-actions">
+                            <a class="download-link" href="{{ url_for('files', scope='all', area=user.uuid_4) }}">Files</a>
+                            {% if user.id != g.user.id %}<a class="download-link" href="{{ url_for('admin_user', user_id=user.id) }}">Manage</a>{% endif %}
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+<section class="details-grid" aria-label="Storage configuration">
+    <article class="panel">
+        <div class="panel-heading"><h2>Storage directory</h2></div>
+        <div class="stack">
+            <p>Current directory <code class="path-text">{{ storage_path }}</code></p>
+            {% if storage_override %}<p><code>HOSTIT_STORAGE</code> controls this setting.</p>
+            {% else %}
+            {% if pending_path and pending_path != storage_path %}<p>After restart <code class="path-text">{{ pending_path }}</code></p>{% endif %}
+            <form method="post" action="{{ url_for('admin_settings') }}" class="stack">
+                {{ csrf_field() }}
+                <label>Directory after restart <input name="path" value="{{ pending_path or storage_path }}" required></label>
+                <p>Use an existing absolute path. To move data, stop the server and copy the contents to the new directory before starting it again.</p>
+                <button class="secondary-button" name="action" value="path">Save directory</button>
+            </form>
+            {% endif %}
+        </div>
+    </article>
+    <article class="panel">
+        <div class="panel-heading"><h2>Shared storage</h2></div>
+        <form method="post" action="{{ url_for('admin_settings') }}" class="stack">
+            {{ csrf_field() }}
+            <label class="check"><input type="checkbox" name="shared"{% if g.shared_enabled %} checked{% endif %}> Enable shared storage</label>
+            <p>Any signed-in user can manage shared files when enabled. Turning it off keeps the contents on disk.</p>
+            <button class="secondary-button" name="action" value="shared">Save sharing</button>
+        </form>
+    </article>
+</section>
+<section class="section-block" aria-labelledby="activity-heading">
+    <div class="section-heading"><h2 id="activity-heading">Administrative activity</h2><span>Latest 50 events</span></div>
+    {% if logs %}
+    <div class="file-table-wrap">
+        <table class="file-table file-list">
+            <thead><tr><th scope="col">Time</th><th scope="col">Administrator</th><th scope="col">Action</th><th scope="col">Target</th></tr></thead>
+            <tbody>
+                {% for log in logs %}
+                <tr>
+                    <td data-label="Time">{{ log.timestamp|timestamp }}</td>
+                    <td data-label="Administrator">{{ log.actor }}</td>
+                    <td data-label="Action">{{ log.action }}</td>
+                    <td data-label="Target">{{ log.target }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<div class="empty-state">No administrative activity recorded yet.</div>{% endif %}
+</section>
+{% endblock %}

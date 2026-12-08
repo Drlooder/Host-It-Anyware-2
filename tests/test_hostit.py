@@ -1,0 +1,383 @@
+﻿from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from io import BytesIO
+from ipaddress import IPv4Network
+import os
+from pathlib import Path
+import re
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from werkzeug.security import generate_password_hash
+
+from app import create_app, provision_admin
+from database import db
+from models import LoginSession, User
+from services.network import allowed_peer, mdns_hostname, select_listener
+from services.storage import CHUNK_SIZE, STAGING, Storage, UploadTooLarge
+
+
+class AppTests(TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(TemporaryDirectory(prefix="hostit-test-"))
+        self.root = Path(self.temp)
+        self.data = self.root / "files"
+        self.instance = self.root / "instance"
+        self.enterContext(patch.dict(os.environ, {"HOSTIT_INSTANCE": str(self.instance), "HOSTIT_STORAGE": ""}))
+        self.app = self.make_app()
+        self.client = self.app.test_client()
+
+    def make_app(self, **config):
+        app = create_app({"TESTING": True, "DEFAULT_STORAGE_ROOT": self.data, **config})
+        with app.app_context():
+            self.addCleanup(db.engine.dispose)
+        return app
+
+    def csrf(self, client, path):
+        response = client.get(path)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        field = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
+        self.assertIsNotNone(field)
+        return field[1].decode()
+
+    def post(self, client, path, data=None, csrf_page=None):
+        values = dict(data or {})
+        values["csrf_token"] = self.csrf(client, csrf_page or path)
+        return client.post(path, data=values)
+
+    def register(self, client, name, extra=None):
+        return self.post(client, "/sign-up", dict(
+            username=name, password="correct password", password_verify="correct password", **(extra or {})
+        ))
+
+    def login(self, client, name, password="correct password"):
+        return self.post(client, "/auth", {"username": name, "password": password})
+
+    def account(self, name):
+        with self.app.app_context():
+            user = db.session.execute(db.select(User).filter_by(username=name)).scalar_one()
+            return user.id, user.uuid_4, user.role
+
+    def create_user(self, name, admin=False):
+        client = self.app.test_client()
+        self.assertEqual(self.register(client, name, {"role": "1"}).status_code, 303)
+        self.assertEqual(self.account(name)[2], 0)
+        if admin:
+            provision_admin(self.app, name)
+        self.assertEqual(self.login(client, name).status_code, 303)
+        return client, self.account(name)
+
+    def raw_upload(self, client, name, data, **query):
+        page = "/upload?" + urlencode(query)
+        return client.post(page + "&" + urlencode({"name": name}), data=data, headers={
+            "X-Upload-Mode": "raw", "X-CSRF-Token": self.csrf(client, page),
+            "Content-Type": "application/octet-stream",
+        })
+
+    def test_registration_session_and_logout(self):
+        self.assertEqual(self.client.get("/").location, "/auth")
+        self.assertEqual(self.client.post("/sign-up", data={"role": "1"}).status_code, 400)
+        user, (_, key, _) = self.create_user("Alice")
+        self.assertTrue((self.data / key).is_dir())
+        home = user.get("/")
+        self.assertIn(b"Alice", home.data)
+        self.assertIn(b">User</span>", home.data)
+        cookie = user.get_cookie("hostit_session")
+        self.assertTrue(cookie.http_only)
+        self.assertEqual(cookie.same_site, "Strict")
+        self.assertEqual(user.post("/logout").status_code, 400)
+        self.assertEqual(self.post(user, "/logout", csrf_page="/").status_code, 303)
+        user.set_cookie("hostit_session", cookie.value)
+        self.assertEqual(user.get("/session/presence").status_code, 401)
+
+    def test_login_rate_limit_carries_across_apps(self):
+        self.register(self.client, "Alice")
+        for _ in range(5):
+            self.assertEqual(self.login(self.client, "Alice", "wrong").status_code, 401)
+        renewed = self.make_app().test_client()
+        response = self.login(renewed, "Alice")
+        self.assertEqual(response.status_code, 429)
+        self.assertGreater(int(response.headers["Retry-After"]), 0)
+
+    def test_nested_files_move_rename_ranges_and_delete(self):
+        user, (_, key, _) = self.create_user("Alice")
+        self.assertEqual(self.post(user, "/create-folder", {"name": "Photos"}, "/files").status_code, 303)
+        self.assertEqual(self.post(
+            user, "/create-folder?folder=Photos", {"name": "2026"}, "/files?folder=Photos"
+        ).status_code, 303)
+        target = "Photos/2026"
+        response = self.raw_upload(user, "résumé #1.txt", b"0123456789", folder=target)
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        self.assertIn(b"1 item", user.get("/files?folder=Photos").data)
+        self.assertIn(b"10 B", user.get(response.json["next"]).data)
+        self.assertEqual(self.raw_upload(user, "résumé #1.txt", b"overwrite", folder=target).status_code, 409)
+        path = "/files/download/Photos/2026/r%C3%A9sum%C3%A9%20%231.txt"
+        response = user.get(path, headers={"Range": "bytes=2-4"})
+        self.assertEqual((response.status_code, response.data), (206, b"234"))
+        response.close()
+
+        edit = "/files/item/Photos/2026/r%C3%A9sum%C3%A9%20%231.txt"
+        self.assertEqual(self.post(user, edit, {"action": "move", "name": "Renamed.txt", "destination": ""}).status_code, 303)
+        self.assertEqual((self.data / key / "Renamed.txt").read_bytes(), b"0123456789")
+        self.assertEqual(self.post(
+            user, "/files/item/Photos", {"action": "move", "name": "Photos", "destination": "Photos/2026"}
+        ).status_code, 400)
+        self.assertEqual(self.post(
+            user, "/files/item/Photos/2026", {"action": "move", "name": "Archive", "destination": "Photos"}
+        ).status_code, 303)
+        self.assertTrue((self.data / key / "Photos" / "Archive").is_dir())
+        self.assertEqual(self.post(user, "/files/item/Photos", {"action": "delete"}).status_code, 400)
+        self.assertEqual(self.post(user, "/files/item/Photos", {"action": "delete", "confirm": "yes"}).status_code, 303)
+        self.assertFalse((self.data / key / "Photos").exists())
+        self.assertEqual(self.post(user, "/files/item/Renamed.txt", {"action": "delete", "confirm": "yes"}).status_code, 303)
+        self.assertFalse((self.data / key / "Renamed.txt").exists())
+
+    def test_multipart_empty_upload_and_bad_filenames(self):
+        user, (_, key, _) = self.create_user("Alice")
+        response = self.post(user, "/upload", {"file": (BytesIO(b""), "empty.txt")})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual((self.data / key / "empty.txt").stat().st_size, 0)
+        for name in ("../x", "bad\\path", "CON.txt", "notes.", "x:stream", "LPT9"):
+            self.assertEqual(self.raw_upload(user, name, b"data").status_code, 400, name)
+
+    def test_multipart_batch_to_nested_folder(self):
+        user, (_, key, _) = self.create_user("Alice")
+        self.assertEqual(self.post(user, "/create-folder", {"name": "Photos"}, "/files").status_code, 303)
+        path = "/upload?folder=Photos"
+        self.assertIn(b" multiple ", user.get(path).data)
+        names = [f"file-{number}.txt" for number in range(10)]
+        response = self.post(user, path, {"file": [(BytesIO(name.encode()), name) for name in names]})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, "/files?folder=Photos")
+        self.assertIn(b"10 files uploaded", user.get(response.location).data)
+        for name in names:
+            self.assertEqual((self.data / key / "Photos" / name).read_bytes(), name.encode())
+
+    def test_multipart_batch_preserves_conflicting_files_and_saves_the_rest(self):
+        user, (_, key, _) = self.create_user("Alice")
+        self.assertEqual(self.raw_upload(user, "existing.txt", b"original").status_code, 201)
+        response = self.post(user, "/upload", {"file": [
+            (BytesIO(b"replacement"), "existing.txt"),
+            (BytesIO(b"first copy"), "new.txt"),
+            (BytesIO(b"second copy"), "new.txt"),
+            (BytesIO(b""), "empty.txt"),
+        ]})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Uploaded 2 of 4 files", response.data)
+        self.assertIn(b"A file or folder with that name already exists", response.data)
+        personal = self.data / key
+        self.assertEqual((personal / "existing.txt").read_bytes(), b"original")
+        self.assertEqual((personal / "new.txt").read_bytes(), b"first copy")
+        self.assertEqual((personal / "empty.txt").stat().st_size, 0)
+
+    def test_upload_limits(self):
+        self.app = self.make_app(UPLOAD_LIMIT=8)
+        user, (_, key, _) = self.create_user("Alice")
+        self.assertEqual(self.raw_upload(user, "oversize.txt", b"012345678").status_code, 413)
+        response = self.post(user, "/upload", {"file": (BytesIO(b"012345678"), "oversize.txt")})
+        self.assertEqual(response.status_code, 413)
+        self.assertFalse((self.data / key / "oversize.txt").exists())
+
+    def test_backend_access_link_and_host_protection(self):
+        alice, (alice_id, key, _) = self.create_user("Alice")
+        bob, _ = self.create_user("Bob")
+        self.assertEqual(self.raw_upload(alice, "secret.txt", b"secret").status_code, 201)
+        self.assertEqual(bob.get(f"/download/{alice_id}/secret.txt").status_code, 403)
+        self.assertEqual(bob.get(f"/files?scope=all&area={key}").status_code, 403)
+        self.assertEqual(self.post(bob, f"/delete/{alice_id}/secret.txt", csrf_page="/").status_code, 403)
+        self.assertEqual(bob.get("/admin").status_code, 403)
+        self.assertEqual(self.post(bob, "/admin/settings", {"action": "shared"}, "/").status_code, 403)
+        self.assertEqual(alice.get("/files?folder=..").status_code, 400)
+        self.assertEqual(alice.get("/files/download/%2e%2e/secret.txt").status_code, 400)
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"do not expose")
+        os.link(outside, self.data / key / "linked.txt")
+        self.assertEqual(alice.get("/files/download/linked.txt").status_code, 400)
+        self.assertNotIn(b"linked.txt", alice.get("/files").data)
+        self.assertEqual(alice.get("/", headers={"Host": "other.local"}).status_code, 400)
+        self.assertEqual(alice.get("/", environ_base={"REMOTE_ADDR": "1.2.3.4"}).status_code, 403)
+        self.assertEqual(alice.get("/", environ_base={"REMOTE_ADDR": "192.168.1.2"}).status_code, 403)
+
+    def test_admin_roles_shared_activity_and_user_deletion(self):
+        admin, (admin_id, _, _) = self.create_user("Admin", admin=True)
+        user, (user_id, key, _) = self.create_user("Alice")
+        self.assertEqual(user.get("/files?scope=shared").status_code, 404)
+        self.assertEqual(self.post(
+            admin, "/admin/settings", {"action": "shared", "shared": "on"}, "/admin"
+        ).status_code, 303)
+        self.assertEqual(self.raw_upload(user, "team.txt", b"shared", scope="shared").status_code, 201)
+        response = admin.get("/files/download/team.txt?scope=shared")
+        self.assertEqual(response.data, b"shared")
+        response.close()
+        self.assertEqual(self.post(
+            admin, "/admin/settings", {"action": "shared"}, "/admin"
+        ).status_code, 303)
+        self.assertEqual(user.get("/files?scope=shared").status_code, 404)
+        self.assertTrue((self.data / "shared" / "team.txt").is_file())
+
+        self.assertEqual(self.raw_upload(user, "personal.txt", b"personal").status_code, 201)
+        admin_scope = f"?scope=all&area={key}"
+        self.assertIn(b"personal.txt", admin.get("/files" + admin_scope).data)
+        response = admin.get("/files/download/personal.txt" + admin_scope)
+        self.assertEqual(response.data, b"personal")
+        response.close()
+        self.assertIn(b"Downloaded file", admin.get("/admin").data)
+        self.assertIn(b"Recently connected users", admin.get("/admin/status").data)
+        self.assertEqual(admin.get(f"/admin/users/{admin_id}").status_code, 400)
+        page = f"/admin/users/{user_id}"
+        self.assertEqual(self.post(admin, page, {"action": "role", "role": "1", "target_uuid": key}).status_code, 303)
+        self.assertEqual(user.get("/session/presence").status_code, 401)
+        self.assertEqual(self.login(user, "Alice").status_code, 303)
+        self.assertEqual(user.get("/admin").status_code, 200)
+        self.assertEqual(self.post(admin, page, {"action": "role", "role": "0", "target_uuid": key}).status_code, 303)
+        self.assertEqual(user.get("/session/presence").status_code, 401)
+        self.assertEqual(self.post(admin, page, {"action": "delete", "confirm": "wrong", "target_uuid": key}).status_code, 400)
+        self.assertEqual(self.post(admin, page, {"action": "delete", "confirm": "Alice", "target_uuid": key}).status_code, 303)
+        self.assertTrue((self.data / key / "personal.txt").is_file())
+        self.assertIn(b"Unassigned", admin.get("/files?scope=all").data)
+        item = "/files/item/personal.txt" + admin_scope
+        self.assertEqual(self.post(admin, item, {"action": "delete", "confirm": "yes"}).status_code, 303)
+        self.assertFalse((self.data / key / "personal.txt").exists())
+        self.assertIn(b"Deleted storage item", admin.get("/admin").data)
+
+    def test_restart_and_storage_directory_setting(self):
+        admin, (_, key, _) = self.create_user("Admin", admin=True)
+        self.assertEqual(self.raw_upload(admin, "persist.bin", b"persistent").status_code, 201)
+        cookie = admin.get_cookie("hostit_session").value
+        new_app = self.make_app()
+        fresh = new_app.test_client()
+        fresh.set_cookie("hostit_session", cookie)
+        response = fresh.get("/files/download/persist.bin")
+        self.assertEqual(response.data, b"persistent")
+        response.close()
+
+        destination = self.root / "other"
+        destination.mkdir()
+        self.assertEqual(self.post(admin, "/admin/settings", {"action": "path", "path": str(self.instance)}, "/admin").status_code, 400)
+        self.assertEqual(self.post(admin, "/admin/settings", {"action": "path", "path": str(destination)}, "/admin").status_code, 303)
+        self.assertEqual(self.app.extensions["storage"].root, self.data)
+        self.assertEqual(self.make_app().extensions["storage"].root, destination)
+        self.assertTrue((self.data / key / "persist.bin").is_file())
+
+    def test_expired_session(self):
+        client, (user_id, _, _) = self.create_user("Alice")
+        with self.app.app_context():
+            login = db.session.execute(db.select(LoginSession).filter_by(user_id=user_id)).scalar_one()
+            login.expires_at = 1
+            db.session.commit()
+        self.assertEqual(client.get("/session/presence").status_code, 401)
+
+    def test_legacy_database_upgrade(self):
+        legacy_instance = self.root / "legacy"
+        legacy_instance.mkdir()
+        key = str(uuid4())
+        personal = self.data / key
+        personal.mkdir()
+        (personal / "old.txt").write_text("legacy", encoding="utf-8")
+        original_hash = generate_password_hash("oldpass")
+        with sqlite3.connect(legacy_instance / "storage.db") as connection:
+            connection.executescript("""
+                CREATE TABLE user (id INTEGER NOT NULL PRIMARY KEY, username VARCHAR(80) NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NOT NULL, role INTEGER NOT NULL, uuid_4 VARCHAR(36) NOT NULL UNIQUE);
+                CREATE TABLE file (id INTEGER NOT NULL PRIMARY KEY, name TEXT, path TEXT, owner_id INTEGER,
+                    FOREIGN KEY(owner_id) REFERENCES user (id));
+            """)
+            connection.execute("INSERT INTO user VALUES (7, 'Legacy Admin', ?, 1, ?)", (original_hash, key))
+            connection.execute("INSERT INTO user VALUES (8, 'Legacy Server', ?, 2, ?)", (original_hash, str(uuid4())))
+            connection.execute("INSERT INTO file VALUES (1, 'old.txt', ?, 7)", (str(personal / "old.txt"),))
+        connection.close()
+        with patch.dict(os.environ, {"HOSTIT_INSTANCE": str(legacy_instance)}):
+            legacy = self.make_app()
+        admin = legacy.test_client()
+        self.assertEqual(self.login(admin, "Legacy Admin", "oldpass").status_code, 303)
+        self.assertEqual(admin.get("/admin").status_code, 200)
+        response = admin.get("/download/7/old.txt")
+        self.assertEqual(response.data, b"legacy")
+        response.close()
+        server = legacy.test_client()
+        self.assertEqual(self.login(server, "Legacy Server", "oldpass").status_code, 303)
+        self.assertEqual(server.get("/admin").status_code, 403)
+        with sqlite3.connect(legacy_instance / "storage.db") as connection:
+            self.assertEqual(connection.execute("SELECT password_hash, uuid_4 FROM user WHERE id = 7").fetchone(), (original_hash, key))
+            self.assertEqual(connection.execute("SELECT count(*) FROM file").fetchone()[0], 1)
+        connection.close()
+
+
+class StorageTests(TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(TemporaryDirectory(prefix="hostit-storage-test-"))
+        self.root = Path(self.temp)
+        self.storage = Storage(self.root)
+        self.key = str(uuid4())
+        self.storage.ensure_area(self.key)
+
+    def test_concurrent_uploads_do_not_overwrite(self):
+        barrier = Barrier(2)
+
+        class PairedStream(BytesIO):
+            def read(self, amount):
+                if self.tell() == 0:
+                    barrier.wait(timeout=5)
+                return super().read(amount)
+
+        def upload(payload):
+            try:
+                self.storage.upload(self.key, "", "same.bin", PairedStream(payload), 100, lambda: None)
+                return payload
+            except FileExistsError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(upload, (b"first", b"second")))
+        self.assertEqual(results.count(None), 1)
+        self.assertEqual((self.root / self.key / "same.bin").read_bytes(), next(value for value in results if value))
+        self.assertEqual(list((self.root / STAGING).glob("upload-*")), [])
+
+    def test_bounded_transfer_and_failed_upload_cleanup(self):
+        class Stream:
+            remaining = 9 * CHUNK_SIZE
+
+            def read(self, maximum):
+                assert maximum == CHUNK_SIZE
+                size = min(maximum, self.remaining)
+                self.remaining -= size
+                return b"a" * size
+
+        with self.assertRaises(UploadTooLarge):
+            self.storage.upload(self.key, "", "too-big.bin", Stream(), 3 * CHUNK_SIZE, lambda: None)
+        self.assertFalse((self.root / self.key / "too-big.bin").exists())
+        self.assertEqual(list((self.root / STAGING).glob("upload-*")), [])
+        self.storage.upload(self.key, "", "large.bin", Stream(), 10 * CHUNK_SIZE, lambda: None)
+        with (self.root / self.key / "large.bin").open("rb") as uploaded:
+            self.assertEqual(sha256(uploaded.read(CHUNK_SIZE)).digest(), sha256(b"a" * CHUNK_SIZE).digest())
+            self.assertEqual(os.fstat(uploaded.fileno()).st_size, 9 * CHUNK_SIZE)
+
+    def test_storage_lock_and_crash_cleanup(self):
+        staging = self.root / STAGING
+        staging.mkdir()
+        (staging / "upload-abandoned").write_bytes(b"incomplete")
+        with self.storage.server_lock():
+            self.assertFalse((staging / "upload-abandoned").exists())
+            with self.assertRaises(OSError), Storage(self.root).server_lock():
+                self.fail("A second serving process claimed the same root.")
+        with Storage(self.root).server_lock():
+            self.assertTrue(staging.is_dir())
+        missing = Storage(self.root / "disconnected")
+        with self.assertRaisesRegex(OSError, "configured storage directory is unavailable"):
+            missing.list(self.key, "")
+
+    def test_lan_validation(self):
+        subnet = IPv4Network("192.168.50.0/24")
+        self.assertTrue(allowed_peer("192.168.50.23", subnet))
+        self.assertFalse(allowed_peer("192.168.51.23", subnet))
+        self.assertFalse(allowed_peer("8.8.8.8", subnet))
+        self.assertFalse(allowed_peer(None, subnet))
+        self.assertEqual(select_listener("127.0.0.1")[0], "127.0.0.1")
+        self.assertEqual(mdns_hostname("HostItAnyware"), "hostitanyware.local")
+        with self.assertRaises(ValueError):
+            mdns_hostname("../example")

@@ -1,0 +1,28 @@
+﻿{% macro icon(name) -%}
+<svg aria-hidden="true"><use href="#i-{{ name }}"></use></svg>
+{%- endmacro %}
+
+{% macro csrf_field() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{%- endmacro %}
+
+{% macro disk_cards(stats) %}
+<div class="metrics">
+    <article class="metric"><div class="metric-label">Total disk capacity</div><strong>{{ stats.total }}</strong></article>
+    <article class="metric"><div class="metric-label">Used disk space</div><strong>{{ stats.used }}</strong></article>
+    <article class="metric"><div class="metric-label">Available disk space</div><strong>{{ stats.free }}</strong></article>
+</div>
+{% endmacro %}
+
+{% macro folder_path(root_url, area_title, breadcrumbs, parent_url) %}
+<div class="location-bar">
+    <nav class="path" aria-label="Folder location">
+        <a href="{{ root_url }}">{{ icon('folder') }} {{ area_title }}</a>
+        {% for name, url in breadcrumbs %}
+        <span aria-hidden="true">/</span>
+        {% if loop.last %}<strong aria-current="location">{{ name }}</strong>{% else %}<a href="{{ url }}">{{ name }}</a>{% endif %}
+        {% endfor %}
+    </nav>
+    {% if parent_url %}<a class="back-link" href="{{ parent_url }}">{{ icon('arrow') }} Parent folder</a>{% endif %}
+</div>
+{% endmacro %}

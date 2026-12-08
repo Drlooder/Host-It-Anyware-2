@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.py[cod]
+instance/
+storage/
+Host-It-Anyware.zip
+.qa/
