@@ -23,6 +23,6 @@ def start_mdns(port=8000):
     zeroconf.register_service(info)
 
     print(f"Local IP: http://{ip}:{port}")
-    print(f"Local URL: http://hostit.local:{port}")
+    print(f"Local URL: http://hostitanyware.local:{port}")
 
     return zeroconf, info
