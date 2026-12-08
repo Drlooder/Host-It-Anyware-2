@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>My files | Host it Anyware</title>
+    <title>{{ "All server files" if is_admin|default(false) and scope|default("personal") == "all" else "My files" }} | Host it Anyware</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/files.css') }}">
 </head>
 
@@ -14,6 +14,9 @@
     {% set rank = role|default('User', true) %}
     {% set folder_list = folders|default([], true) %}
     {% set file_list = files|default([], true) %}
+    {% set admin_access = is_admin|default(false) %}
+    {% set all_view = admin_access and scope|default("personal") == "all" %}
+    {% set page_name = "All server files" if all_view else "My files" %}
     {% set connected = folders is defined and files is defined %}
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <symbol id="i-server" viewBox="0 0 24 24">
@@ -54,6 +57,9 @@
         <symbol id="i-home" viewBox="0 0 24 24">
             <path d="m3 10 9-7 9 7M5 9v12h14V9M10 21v-7h4v7" />
         </symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+        </symbol>
         <symbol id="i-arrow" viewBox="0 0 24 24">
             <path d="m12 19-7-7 7-7M5 12h14" />
         </symbol>
@@ -68,9 +74,12 @@
                 <a class="nav-link" href="{{ url_for('dashboard') }}"><svg>
                         <use href="#i-dashboard" />
                     </svg> Overview</a>
-                <a class="nav-link active" href="{{ url_for('files') }}" aria-current="page"><svg>
+                <a class="nav-link{% if not all_view %} active{% endif %}" href="{{ url_for('files') }}"{% if not all_view %} aria-current="page"{% endif %}><svg>
                         <use href="#i-folder" />
                     </svg> My files</a>
+                {% if admin_access %}
+                <a class="nav-link{% if all_view %} active{% endif %}" href="{{ url_for('files', scope='all') }}"{% if all_view %} aria-current="page"{% endif %}><svg><use href="#i-server" /></svg> All server files</a>
+                {% endif %}
             </nav>
             <div class="sidebar-bottom">
                 <div class="server-indicator"><span class="status-dot"></span>
@@ -87,7 +96,7 @@
         </aside>
         <main class="main">
             <header class="topbar">
-                <div class="breadcrumb">Workspace <span>/</span> <strong>My files</strong></div>
+                <div class="breadcrumb">Workspace <span>/</span> <strong>{{ page_name }}</strong></div>
                 <div class="account">
                     <span class="rank{% if rank|lower in ['admin', 'administrator'] %} rank-admin{% endif %}"><svg>
                             <use href="#i-shield" />
@@ -99,10 +108,11 @@
             <div class="content">
                 <section class="welcome">
                     <div>
-                        <p class="eyebrow">YOUR PERSONAL STORAGE</p>
-                        <h1>My files</h1>
-                        <p>Organize and access your folders and files in one place.</p>
+                        <p class="eyebrow">{{ 'SERVER ADMINISTRATION' if all_view else 'YOUR PERSONAL STORAGE' }}</p>
+                        <h1>{{ page_name }}</h1>
+                        <p>{{ 'View, download and delete files across user accounts.' if all_view else 'Organize and access your folders and files in one place.' }}</p>
                     </div>
+                    {% if not all_view %}
                     <div class="actions">
                         {% if create_folder_url %}
                         <details class="action-menu">
@@ -117,34 +127,41 @@
                                     type="submit">Create folder</button>
                             </form>
                         </details>
-                        {% else %}<button class="secondary-button" disabled
-                            title="Folder creation is not connected yet"><svg>
+                        {% else %}<button class="secondary-button"
+                            title="Folder creation is not connected yet" disabled><svg>
                                 <use href="#i-folder-plus" />
                             </svg> New folder</button>{% endif %}
-                        {% if upload_url %}
+                        {% if upload %}
                         <details class="action-menu">
                             <summary class="primary-button"><svg>
                                     <use href="#i-upload" />
-                                </svg> Upload files</summary>
-                            <form class="action-form" action="{{ upload_url }}" method="POST"
-                                enctype="multipart/form-data">
+                                </svg> Upload file</summary>
+                            <form class="action-form" action="{{ upload }}" method="POST" enctype="multipart/form-data">
                                 {% if csrf_token is defined %}<input type="hidden" name="csrf_token"
                                     value="{{ csrf_token() }}">{% endif %}
-                                <label for="upload-files">Select files</label><input id="upload-files" name="files"
-                                    type="file" multiple required><button class="primary-button"
+                                <label for="upload-files">Select files</label><input id="upload-files" name="file"
+                                    type="file" required><button class="primary-button"
                                     type="submit">Upload</button>
                             </form>
                         </details>
-                        {% else %}<button class="primary-button" disabled title="Upload is not connected yet"><svg>
-                                <use href="#i-upload" />
-                            </svg> Upload files</button>{% endif %}
+                        {% else %}
+                        <a class="primary-button" href="{{ url_for('upload') }}"><svg><use href="#i-upload" /></svg> Upload file</a>
+                        {% endif %}
                     </div>
+                    {% endif %}
                 </section>
+                {% if admin_access %}
+                <nav class="scope-tabs" aria-label="Storage access">
+                    <a class="scope-tab{% if not all_view %} active{% endif %}" href="{{ url_for('files') }}"{% if not all_view %} aria-current="page"{% endif %}><svg><use href="#i-folder" /></svg> My files</a>
+                    <a class="scope-tab{% if all_view %} active{% endif %}" href="{{ url_for('files', scope='all') }}"{% if all_view %} aria-current="page"{% endif %}><svg><use href="#i-shield" /></svg> All server files</a>
+                </nav>
+                {% endif %}
                 {% if error %}<div class="message error" role="alert">{{ error }}</div>{% endif %}
+                {% if not all_view %}
                 <div class="location-bar">
                     <nav class="path" aria-label="Folder location"><a href="{{ url_for('files') }}"><svg>
                                 <use href="#i-home" />
-                            </svg> My files</a>{% for crumb in breadcrumbs|default([], true) %}<svg class="chevron">
+                            </svg> My files</a>{% for crumb in breadcrumbs | default([], true) %}<svg class="chevron">
                             <use href="#i-chevron" />
                         </svg>{% if crumb.url and not loop.last %}<a href="{{ crumb.url }}">{{ crumb.name }}</a>{% else
                         %}<strong>{{ crumb.name }}</strong>{% endif %}{% endfor %}</nav>
@@ -152,9 +169,12 @@
                             <use href="#i-arrow" />
                         </svg> Back</a>{% endif %}
                 </div>
+                {% endif %}
                 {% if not connected %}<div class="message">Storage listing is not connected yet. Pass
-                    <code>folders</code> and <code>files</code> from your Flask route to display real contents.</div>{%
+                    <code>folders</code> and <code>files</code> from your Flask route to display real contents.
+                </div>{%
                 endif %}
+                {% if not all_view %}
                 <section class="folder-section" aria-labelledby="folder-heading">
                     <div class="section-heading">
                         <h2 id="folder-heading">Folders</h2><span>{% if connected %}{{ folder_list|length }} folders{%
@@ -181,7 +201,8 @@
                     Python to get started.{% endif %}</p>
             </div>{% endif %}
             </section>
-            <section class="file-section" aria-labelledby="file-heading">
+            {% endif %}
+            <section class="file-section{% if all_view %} server-file-section{% endif %}" aria-labelledby="file-heading">
                 <div class="section-heading">
                     <h2 id="file-heading">Files</h2><span>{% if connected %}{{ file_list|length }} files{% else %}—{%
                         endif %}</span>
@@ -191,9 +212,10 @@
                         <thead>
                             <tr>
                                 <th scope="col">Name</th>
+                                {% if all_view %}<th scope="col" class="owner-column">Owner</th>{% endif %}
                                 <th scope="col">Size</th>
-                                <th scope="col">Modified</th>
-                                <th scope="col">Action</th>
+                                <th scope="col" class="modified-column">Modified</th>
+                                <th scope="col">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -203,18 +225,33 @@
                                                 <use href="#i-file" />
                                             </svg></span><strong>{{ item.name }}</strong></div>
                                 </td>
+                                {% if all_view %}<td class="owner-column">{{ item.owner|default('—') }}</td>{% endif %}
                                 <td>{{ item.size|default('—') }}</td>
-                                <td>{{ item.modified|default('—') }}</td>
-                                <td>{% if item.download_url %}<a class="download-link" href="{{ item.download_url }}"
-                                        aria-label="Download {{ item.name }}"><svg>
-                                            <use href="#i-download" />
-                                        </svg> Download</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+                                <td class="modified-column">{{ item.modified|default('—') }}</td>
+                                <td>
+                                    <div class="file-actions">
+                                        {% if item.download_url %}
+                                        <a class="download-link" href="{{ item.download_url }}" aria-label="Download {{ item.name }}"><svg><use href="#i-download" /></svg> Download</a>
+                                        {% endif %}
+                                        {% if item.delete_url %}
+                                        <details class="delete-confirm">
+                                            <summary class="delete-button" aria-label="Delete {{ item.name }}"><svg><use href="#i-trash" /></svg> Delete</summary>
+                                            <form class="delete-form" action="{{ item.delete_url }}" method="POST">
+                                                {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+                                                <p>Permanently delete <strong>{{ item.name }}</strong>?</p>
+                                                <button class="delete-button" type="submit">Confirm delete</button>
+                                            </form>
+                                        </details>
+                                        {% endif %}
+                                        {% if not item.download_url and not item.delete_url %}<span class="muted">—</span>{% endif %}
+                                    </div>
+                                </td>
                             </tr>
                             {% else %}<tr>
-                                <td colspan="4">
+                                <td colspan="{{ 5 if all_view else 4 }}">
                                     <div class="empty-state file-empty"><span class="empty-icon"><svg>
                                                 <use href="#i-file" />
-                                            </svg></span><strong>{% if connected %}No files in this folder{% else %}Your
+                                            </svg></span><strong>{% if connected %}{{ 'No files on the server yet' if all_view else 'No files in this folder' }}{% else %}Your
                                             files will appear here{% endif %}</strong>
                                         <p>Uploaded files will be listed with their size and modification date.</p>
                                     </div>
