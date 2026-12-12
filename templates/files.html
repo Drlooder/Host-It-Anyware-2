@@ -1,11 +1,11 @@
 ﻿{% extends "base.html" %}
-{% from "components.html" import icon, csrf_field, folder_path %}
+{% from "components.html" import icon, csrf_field, folder_path, storage_picker %}
 {% block content %}
 <section class="welcome">
     <div><h1>{{ area_title }}</h1>{% if scope == 'shared' %}<p>Signed-in users can manage files in this space.</p>{% endif %}</div>
     <div class="actions">
         {% if scope == 'all' %}
-        <a class="secondary-button" href="{{ url_for('files', scope='all') }}">{{ icon('arrow') }} All server files</a>
+        <a class="secondary-button" href="{{ file_url('files', 'all', '') }}">{{ icon('arrow') }} All server files</a>
         {% else %}
         <details class="action-menu">
             <summary class="secondary-button">{{ icon('folder-plus') }} New folder</summary>
@@ -19,10 +19,14 @@
         {% endif %}
     </div>
 </section>
+{{ storage_picker(scope, key) }}
 {{ folder_path(root_url, area_title, breadcrumbs, parent_url) }}
 <section aria-labelledby="items-heading">
     <div class="section-heading"><h2 id="items-heading">Contents</h2><span>{{ items|length }} {{ 'item' if items|length == 1 else 'items' }}</span></div>
     {% if items %}
+    {% set has_files = items|rejectattr('directory')|list|length > 0 %}
+    <form action="{{ file_url('delete_files', scope, key, folder=folder) }}" method="post" class="stack">
+    {% if has_files %}{{ csrf_field() }}{% endif %}
     <div class="file-table-wrap">
         <table class="file-table file-list">
             <thead><tr><th scope="col">Name</th><th scope="col">Size or contents</th><th scope="col">Modified</th><th scope="col">Actions</th></tr></thead>
@@ -31,6 +35,9 @@
                 <tr>
                     <td data-label="Name">
                         <div class="file-name">
+                            {% if not item.directory %}
+                            <span class="check"><input type="checkbox" name="file" value="{{ item.name }}" aria-label="Select {{ item.name }} for deletion"></span>
+                            {% endif %}
                             <span class="file-icon">{{ icon('folder' if item.directory else 'file') }}</span>
                             {% if item.directory %}
                             <a href="{{ file_url('files', scope, key, folder=item.path) }}">{{ item.name }}</a>
@@ -56,6 +63,13 @@
             </tbody>
         </table>
     </div>
+    {% if has_files %}
+    <div class="actions">
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Confirm deletion of selected files</label>
+        <button class="delete-button" type="submit">Delete selected files</button>
+    </div>
+    {% endif %}
+    </form>
     {% else %}<div class="empty-state">{{ icon('folder') }}<strong>This folder is empty.</strong></div>{% endif %}
 </section>
 {% endblock %}

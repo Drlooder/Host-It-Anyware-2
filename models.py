@@ -5,7 +5,8 @@ from database import db
 
 USER = 0
 ADMIN = 1
-ROLES = {USER: "User", ADMIN: "Administrator", 2: "Server"}
+SERVER = 2
+ROLES = {USER: "User", ADMIN: "Administrator", SERVER: "Server"}
 
 
 class User(db.Model):
@@ -21,7 +22,21 @@ class User(db.Model):
 
     @property
     def is_admin(self):
-        return self.role == ADMIN
+        return self.role in (ADMIN, SERVER)
+
+    def can_manage(self, target):
+        return self.is_admin and self.id != target.id and (self.role == SERVER or target.role != SERVER)
+
+
+class StorageQuota(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+    limit_bytes = db.Column(db.BigInteger, nullable=False)
+
+
+class StorageLocation(db.Model):
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    name = db.Column(db.String(80, collation="NOCASE"), unique=True, nullable=False)
+    path = db.Column(db.Text, unique=True, nullable=False)
 
 
 class LoginSession(db.Model):

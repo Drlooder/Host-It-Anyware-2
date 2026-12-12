@@ -1,5 +1,5 @@
 ﻿import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import errno
 from getpass import getpass
@@ -20,14 +20,14 @@ from werkzeug.exceptions import HTTPException, SecurityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import db
-from models import ADMIN, ROLES, USER, AuditLog, LoginSession, Setting, User
+from models import ADMIN, ROLES, SERVER, USER, AuditLog, LoginSession, Setting, StorageLocation, StorageQuota, User
 from services.accounts import (
     PRESENCE_SECONDS, SESSION_SECONDS, audit, csrf_token, current_login, end_login,
     load_login, reserve_login_attempt, revoke_logins, save_setting, setting,
     start_login, verify_csrf,
 )
 from services.network import LOOPBACK, advertise, allowed_peer, lan_interfaces, mdns_hostname, select_listener
-from services.storage import SHARED, Storage, UploadTooLarge, area_key, format_size, validate_root
+from services.storage import SHARED, Storage, UploadTooLarge, area_key, format_size, validate_name, validate_root
 
 
 PROJECT = Path(__file__).resolve().parent
@@ -35,6 +35,8 @@ DEFAULT_ROOT = PROJECT / "storage"
 UPLOAD_LIMIT = 20 * 1024**3
 MULTIPART_OVERHEAD = 1024 * 1024
 MULTIPART_MAX_FILES = 100
+MIB = 1024**2
+MAX_QUOTA_MIB = (2**63 - 1) // MIB
 
 
 def sqlite_options(connection, _record):
@@ -87,13 +89,43 @@ def create_app(config=None):
         if root == instance or root.is_relative_to(instance) or instance.is_relative_to(root):
             raise ValueError("Storage and the instance directory must be separate.")
         app.config["STORAGE_OVERRIDE"] = bool(override)
-        app.extensions["storage"] = Storage(root)
+        primary = Storage(root)
+        volumes = {"": primary}
+        locations = db.session.scalars(db.select(StorageLocation).order_by(StorageLocation.name))
+        for location in locations:
+            path = validate_root(location.path, PROJECT, default_root, instance)
+            require_separate_root(path, (volume.root for volume in volumes.values()))
+            volumes[location.id] = Storage(path, lock=primary.lock, name=location.name)
+        app.extensions["storage"] = primary
+        app.extensions["storage_volumes"] = volumes
     register_routes(app)
     return app
 
 
+def require_separate_root(path, roots):
+    if any(path.is_relative_to(root) or root.is_relative_to(path) for root in roots):
+        raise ValueError("Choose a directory separate from each other storage directory.")
+
+
 def storage():
-    return current_app.extensions["storage"]
+    return current_app.extensions["storage_volumes"][g.get("volume_id", "")]
+
+
+def select_volume():
+    volumes = current_app.extensions["storage_volumes"]
+    volume_id = request.args.get("volume", "")
+    if volume_id not in volumes:
+        abort(404, "This storage location is unavailable.")
+    g.volume_id = volume_id
+    g.storage_name = volumes[volume_id].name
+    g.storage_choices = [(key, volume.name) for key, volume in volumes.items()]
+
+
+def validate_storage_path(value):
+    return validate_root(
+        value, PROJECT, Path(current_app.config["DEFAULT_STORAGE_ROOT"]).absolute(),
+        Path(current_app.instance_path),
+    )
 
 
 def valid_username(username):
@@ -163,6 +195,7 @@ def check_live_permission(admin=False, shared=False):
 
 
 def get_area():
+    select_volume()
     scope = request.args.get("scope", "personal")
     if scope == "personal":
         return scope, g.user.uuid_4, "My files"
@@ -185,8 +218,10 @@ def get_area():
 def file_url(endpoint, scope, key, **values):
     if scope != "personal":
         values["scope"] = scope
-    if scope == "all":
+    if scope == "all" and key:
         values["area"] = key
+    if g.get("volume_id"):
+        values["volume"] = g.volume_id
     return url_for(endpoint, **values)
 
 
@@ -211,7 +246,7 @@ def send_download(scope, key, filename):
     with storage_errors(), storage().download_path(key, filename) as path:
         response = send_file(path, as_attachment=True, mimetype="application/octet-stream", conditional=True)
     if response.status_code in (200, 206) and request.method == "GET" and scope == "all":
-        audit_file_action(g.user.username, "Downloaded file", key, filename)
+        audit_file_actions(g.user.username, "Downloaded file", key, filename)
     return response
 
 
@@ -220,21 +255,22 @@ def remove_item(scope, key, filename):
         actor = check_live_permission(admin=scope == "all", shared=scope == "shared")
         removed = storage().delete(key, filename)
         if scope == "all" or actor.is_admin:
-            audit_file_action(actor.username, "Deleted storage item", key, filename)
+            audit_file_actions(actor.username, "Deleted storage item", key, filename)
     if removed is False:
         flash("The folder was removed from view. The server log identifies files awaiting cleanup.", "error")
     else:
         flash("Item deleted.")
 
 
-def audit_file_action(actor, action, key, filename):
-    target = f"{key}/{filename}"
+def audit_file_actions(actor, action, key, *filenames):
+    prefix = f"{storage().name} · " if g.get("volume_id") else ""
     try:
-        audit(actor, action, target)
+        for filename in filenames:
+            audit(actor, action, f"{prefix}{key}/{filename}")
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.exception("Could not save audit event: %r %s %r", actor, action, target)
+        current_app.logger.exception("Could not save audit events: %r %s %r", actor, action, key)
 
 
 def admin_status():
@@ -258,6 +294,7 @@ def register_routes(app):
     app.add_template_global(csrf_token)
     app.add_template_global(file_url)
     app.add_template_filter(timestamp)
+    app.add_template_filter(format_size)
 
     @app.before_request
     def prepare_request():
@@ -389,15 +426,18 @@ def register_routes(app):
     def files():
         if request.args.get("scope") == "all" and not request.args.get("area"):
             can_admin()
+            select_volume()
             users = db.session.execute(db.select(User).order_by(User.username)).scalars()
             owners = {user.uuid_4: user.username for user in users}
             with storage_errors():
-                areas = storage().area_keys()
+                areas = set(storage().area_keys())
+            if g.shared_enabled:
+                areas.add(SHARED)
             return render_template(
                 "areas.html", page_title="All server files",
                 areas=[
                     (key, "Shared files" if key == SHARED else owners.get(key, "Unassigned storage"))
-                    for key in sorted(set(areas) | owners.keys(), key=lambda key: (owners.get(key, key).casefold(), key))
+                    for key in sorted(areas | owners.keys(), key=lambda key: (owners.get(key, key).casefold(), key))
                 ],
             )
         scope, key, title = get_area()
@@ -408,7 +448,7 @@ def register_routes(app):
             except FileNotFoundError:
                 if folder:
                     raise
-                if scope == "all":
+                if scope == "all" and not (key == SHARED and g.shared_enabled):
                     owner_id = db.session.scalar(db.select(User.id).filter_by(uuid_4=key))
                     if owner_id is None:
                         raise
@@ -416,6 +456,42 @@ def register_routes(app):
         return render_template(
             "files.html", page_title=title, items=items, **browse_context(scope, key, title, folder)
         )
+
+    @app.post("/files/delete")
+    def delete_files():
+        scope, key, _ = get_area()
+        folder = request.args.get("folder", "")
+        names = list(dict.fromkeys(request.form.getlist("file")))
+        if not names or request.form.get("confirm") != "yes":
+            abort(400, "Select at least one file and confirm the deletion.")
+
+        deleted = []
+        failures = []
+        with storage_errors(), storage().lock:
+            actor = check_live_permission(admin=scope == "all", shared=scope == "shared")
+            storage().check_directory(key, folder)
+            for name in names:
+                validate_name(name)
+            for name in names:
+                path = f"{folder}/{name}" if folder else name
+                try:
+                    with storage_errors():
+                        storage().delete(key, path, file_only=True)
+                except HTTPException as error:
+                    failures.append(error.description)
+                except OSError:
+                    app.logger.exception("Could not delete %r in storage area %s.", path, key)
+                    failures.append("Check the server log for details.")
+                else:
+                    deleted.append(path)
+            if deleted and (scope == "all" or actor.is_admin):
+                audit_file_actions(actor.username, "Deleted storage item", key, *deleted)
+
+        if failures:
+            flash(f"Deleted {len(deleted)} of {len(names)} files. {failures[0]}", "error")
+        else:
+            flash("File deleted." if len(deleted) == 1 else f"{len(deleted)} files deleted.")
+        return redirect(folder_url(scope, key, folder), code=303)
 
     @app.post("/create-folder")
     def create_folder_route():
@@ -439,18 +515,31 @@ def register_routes(app):
         upload_limit = app.config["UPLOAD_LIMIT"]
 
         def show_form(**results):
+            quota = db.session.get(StorageQuota, g.user.id) if scope == "personal" else None
             return render_template(
                 "upload.html", page_title="Upload files", limit=format_size(upload_limit),
-                fallback_file_limit=MULTIPART_MAX_FILES,
+                fallback_file_limit=MULTIPART_MAX_FILES, quota=quota,
                 **browse_context(scope, key, title, folder), **results,
             )
 
         def check_permission():
             check_live_permission(shared=scope == "shared")
 
+        def check_quota(size):
+            quota = db.session.get(StorageQuota, g.user.id)
+            if quota is None:
+                return
+            used = sum(volume.usage(key) for volume in app.extensions["storage_volumes"].values())
+            if used + size > quota.limit_bytes:
+                remaining = format_size(max(0, quota.limit_bytes - used))
+                abort(413, f"This upload exceeds your personal storage quota. You have {remaining} available.")
+
         def store_file(name, stream):
             with storage_errors():
-                storage().upload(key, folder, name, stream, upload_limit, check_permission)
+                storage().upload(
+                    key, folder, name, stream, upload_limit, check_permission,
+                    check_quota=check_quota if scope == "personal" else None,
+                )
 
         with storage_errors(), storage().lock:
             check_permission()
@@ -548,10 +637,12 @@ def register_routes(app):
         can_admin()
         users = db.session.execute(db.select(User).order_by(User.username)).scalars().all()
         logs = db.session.execute(db.select(AuditLog).order_by(AuditLog.id.desc()).limit(50)).scalars().all()
+        locations = db.session.scalars(db.select(StorageLocation).order_by(StorageLocation.name)).all()
         return render_template(
-            "admin.html", page_title="Administration", users=users, roles=ROLES, logs=logs,
+            "admin.html", page_title="Administration", users=users, logs=logs,
             storage_path=str(storage().root), pending_path=setting("storage_path"),
-            storage_override=app.config["STORAGE_OVERRIDE"], **admin_status(),
+            storage_override=app.config["STORAGE_OVERRIDE"], locations=locations,
+            volumes=app.extensions["storage_volumes"], **admin_status(),
         )
 
     @app.get("/admin/status")
@@ -575,15 +666,35 @@ def register_routes(app):
             elif action == "path":
                 if app.config["STORAGE_OVERRIDE"]:
                     abort(409, "The HOSTIT_STORAGE environment setting controls the storage path.")
-                path = validate_root(
-                    request.form.get("path", ""), PROJECT,
-                    Path(app.config["DEFAULT_STORAGE_ROOT"]).absolute(), Path(app.instance_path)
-                )
-                if path != storage().root and (path.is_relative_to(storage().root) or storage().root.is_relative_to(path)):
-                    abort(400, "Choose a directory separate from the current storage directory.")
+                path = validate_storage_path(request.form.get("path", ""))
+                locations = db.session.scalars(db.select(StorageLocation)).all()
+                require_separate_root(path, (Path(location.path) for location in locations))
+                if path != storage().root:
+                    require_separate_root(path, [storage().root])
                 save_setting("storage_path", str(path))
                 audit(actor.username, "Set next storage directory", path)
                 flash("Storage directory saved. The setting takes effect after restart.")
+            elif action == "add_location":
+                name = request.form.get("name", "").strip()
+                if not valid_username(name) or name.casefold() == storage().name.casefold():
+                    abort(400, "Enter a unique storage name of 1 to 80 printable characters.")
+                if db.session.scalar(db.select(StorageLocation.id).filter_by(name=name)):
+                    abort(409, "A storage location with that name already exists.")
+                path = validate_storage_path(request.form.get("path", ""))
+                locations = db.session.scalars(db.select(StorageLocation)).all()
+                roots = [storage().root, *(Path(location.path) for location in locations)]
+                pending = setting("storage_path")
+                if pending:
+                    roots.append(Path(pending))
+                require_separate_root(path, roots)
+                db.session.add(StorageLocation(name=name, path=str(path)))
+                audit(actor.username, "Added storage location", f"{name} · {path}")
+                flash("Storage location added. It will be available after restart.")
+            elif action == "remove_location":
+                location = db.get_or_404(StorageLocation, request.form.get("location_id", ""))
+                audit(actor.username, "Removed storage location", f"{location.name} · {location.path}")
+                db.session.delete(location)
+                flash("Storage location removed from configuration. Its files remain on disk.")
             else:
                 abort(400, "Unknown settings action.")
             db.session.commit()
@@ -595,24 +706,48 @@ def register_routes(app):
         if user_id == g.user.id:
             abort(400, "Ask another administrator to update your account.")
         if request.method == "GET":
+            target = db.get_or_404(User, user_id)
+            if not g.user.can_manage(target):
+                abort(403, "A Server account is required to manage this user.")
+            quota = db.session.get(StorageQuota, user_id)
             return render_template(
-                "admin_user.html", page_title="Manage user", target=db.get_or_404(User, user_id), roles=ROLES
+                "admin_user.html", page_title="Manage user", target=target, roles=ROLES,
+                allowed_roles=ROLES if g.user.role == SERVER else (USER, ADMIN),
+                quota_mib=quota.limit_bytes // MIB if quota else "", max_quota_mib=MAX_QUOTA_MIB,
             )
         with storage().lock:
             actor = check_live_permission(admin=True)
             target = db.get_or_404(User, user_id)
+            if not actor.can_manage(target):
+                abort(403, "A Server account is required to manage this user.")
             if request.form.get("target_uuid") != target.uuid_4:
                 abort(409, "This account changed. Open its management page again.")
             action = request.form.get("action")
             if action == "role":
-                new_role = {"0": USER, "1": ADMIN}.get(request.form.get("role"))
+                new_role = {str(role): role for role in ROLES}.get(request.form.get("role"))
                 if new_role is None:
-                    abort(400, "Choose User or Administrator.")
+                    abort(400, "Choose a valid role.")
+                if new_role == SERVER and actor.role != SERVER:
+                    abort(403, "A Server account is required to assign this role.")
                 if target.role != new_role:
                     audit(actor.username, "Changed user role", f"{target.username} · {target.rank} → {ROLES[new_role]}")
                     target.role = new_role
                     revoke_logins(target.id)
                 flash("User role saved.")
+            elif action == "quota":
+                value = request.form.get("limit_mib", "").strip()
+                quota = db.session.get(StorageQuota, target.id)
+                if value:
+                    if not value.isascii() or not value.isdecimal() or len(value) > len(str(MAX_QUOTA_MIB)):
+                        abort(400, "Enter a whole number of MiB or leave the limit blank for unlimited storage.")
+                    limit = int(value)
+                    if limit > MAX_QUOTA_MIB:
+                        abort(400, f"Enter a storage limit up to {MAX_QUOTA_MIB} MiB.")
+                    db.session.merge(StorageQuota(user_id=target.id, limit_bytes=limit * MIB))
+                elif quota is not None:
+                    db.session.delete(quota)
+                audit(actor.username, "Changed storage quota", f"{target.username} · {value + ' MiB' if value else 'Unlimited'}")
+                flash("Storage quota saved.")
             elif action == "delete":
                 if request.form.get("confirm") != target.username:
                     abort(400, "Enter the exact username to confirm account deletion.")
@@ -628,7 +763,7 @@ def register_routes(app):
         return redirect(url_for("admin"), code=303)
 
 
-def provision_admin(app, username):
+def provision_admin(app, username, role=ADMIN):
     username = username.strip()
     if not valid_username(username):
         raise ValueError("Enter a username of 1 to 80 printable characters.")
@@ -640,32 +775,36 @@ def provision_admin(app, username):
                 raise ValueError("Choose a password of 10 to 256 characters.")
             if password != getpass("Confirm password: "):
                 raise ValueError("Passwords do not match.")
-            user = User(username=username, password_hash=generate_password_hash(password), role=ADMIN)
+            user = User(username=username, password_hash=generate_password_hash(password), role=role)
             db.session.add(user)
             db.session.flush()
             storage().ensure_area(user.uuid_4)
         else:
-            user.role = ADMIN
+            user.role = role
             revoke_logins(user.id)
-        audit("Local console", "Provisioned administrator", username)
+        audit("Local console", f"Provisioned {ROLES[role].lower()}", username)
         db.session.commit()
-    print(f"Administrator ready: {username}")
+    print(f"{ROLES[role]} ready: {username}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run Host It Anyware on a trusted local network.")
     parser.add_argument("--host", help="Private IPv4 interface address or 127.0.0.1 for this computer only")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--mdns", action="store_true", help="Advertise a .local hostname on your network")
+    parser.add_argument(
+        "--mdns", action=argparse.BooleanOptionalAction, default=True,
+        help="Advertise a .local hostname on the LAN (enabled by default)",
+    )
     parser.add_argument("--hostname", default="hostitanyware", help="mDNS hostname label")
     parser.add_argument("--max-upload-gib", type=int, default=20)
     commands = parser.add_subparsers(dest="command")
-    admin = commands.add_parser("admin", help="Create or promote an administrator at the local console")
+    admin = commands.add_parser("admin", help="Create or update a privileged account at the local console")
     admin.add_argument("username")
+    admin.add_argument("--role", choices=("administrator", "server"), default="administrator")
     try:
         args = parser.parse_args()
         if args.command == "admin":
-            provision_admin(create_app(), args.username)
+            provision_admin(create_app(), args.username, SERVER if args.role == "server" else ADMIN)
             return
         if not 1 <= args.port <= 65535 or args.max_upload_gib < 1:
             parser.error("Choose a port from 1 to 65535 and an upload limit of at least 1 GiB.")
@@ -682,7 +821,10 @@ def main():
         })
         from waitress import serve
 
-        with app.extensions["storage"].server_lock(), advertise(host, args.port, hostname) as local_url:
+        with ExitStack() as stack:
+            for volume in app.extensions["storage_volumes"].values():
+                stack.enter_context(volume.server_lock())
+            local_url = stack.enter_context(advertise(host, args.port, hostname))
             print(f"Host It Anyware is available at http://{host}:{args.port}", flush=True)
             if local_url:
                 print(f"Local hostname: {local_url}", flush=True)

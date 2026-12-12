@@ -26,6 +26,8 @@ python3 -m venv .venv
 
 The local console command creates an administrator and asks for a password without echoing it. If the username already exists, it promotes that account and revokes its existing sessions. The website's **Create an account** form always creates regular users. New passwords must be 10 to 256 characters. Existing passwords remain valid.
 
+To create a **Server** account or give an existing user that rank, run `python app.py admin myserver --role server` from your virtual environment. Server accounts have administrator access and can assign the Server rank or manage other Server accounts.
+
 Open the printed URL. Stop the server with Ctrl+C.
 
 ### Connect a phone or another computer
@@ -33,10 +35,10 @@ Open the printed URL. Stop the server with Ctrl+C.
 Join the same Wi-Fi or Ethernet subnet as the server. The default port is **8000**. If exactly one active interface has a private IPv4 address, the server selects it automatically. If there are multiple private interfaces or none, the server starts on loopback. To pick the LAN interface explicitly, run the equivalent of the following using your real private IPv4 address and virtual environment:
 
 ```sh
-python app.py --host 192.168.1.25 --port 8000 --mdns
+python app.py --host 192.168.1.25 --port 8000
 ```
 
-With mDNS enabled, try **http://hostitanyware.local:8000**. Use **http://192.168.1.25:8000** with your actual IP if the client or router does not support multicast DNS. Use `--hostname another-name` when multiple servers share the LAN, or `--host 127.0.0.1` to restrict access to the computer running the server.
+On a LAN launch, the server advertises **http://hostitanyware.local:8000** by default. Use **http://192.168.1.25:8000** with your actual IP if the client or router does not support multicast DNS. Use `--hostname another-name` for a custom name or `--no-mdns` to disable hostname discovery. Use `--host 127.0.0.1` to restrict access to the computer running the server.
 
 The server accepts connections from the selected private IPv4 subnet and validates the HTTP host. If your host firewall blocks other devices, allow TCP 8000 only on the private network and local subnet. mDNS uses multicast UDP 5353. Use the application on a trusted LAN because plain HTTP does not encrypt credentials or files in transit. Keep router port forwarding, public reverse proxies, and public tunnels disabled.
 
@@ -44,26 +46,30 @@ The server accepts connections from the selected private IPv4 subnet and validat
 
 - **My files** opens your personal UUID directory. Inside any folder you can upload, create a subfolder, download, rename, move, and delete. Choose several files on the upload page to send them with one click and track overall progress. Files with conflicting names are reported individually while other files can finish. Downloads support HTTP byte ranges.
 - **Manage** opens a file or folder's actions. For a move, enter a destination relative to the current storage area's root, for example `Photos/2026`. Use a blank destination for its root. To delete a folder and everything in it, tick the confirmation box and submit.
+- To delete several files in one folder, select their checkboxes, confirm the deletion, and choose **Delete selected files**.
 - **Administration** displays disk, CPU, memory, active sessions, recently connected users, registered accounts, and activity. Active sessions are unexpired sign-ins. The connection count shows distinct users active in the last two minutes, including heartbeats from visible pages. Sessions expire 12 hours after sign-in.
 - **All server files** lets administrators browse and download or delete contents in any UUID or shared directory. The registered-user list provides direct links. Deleting an account requires typing its username. Its sessions end immediately and its files stay in the UUID directory, listed as unassigned storage. Administrators can manage other accounts and cannot change or delete their own from the dashboard.
 - **Shared storage** is off initially. An administrator can enable it from the dashboard. Any authenticated user can upload, edit, move, or delete items in the shared area. Disabling it preserves its contents.
+- In **Administration → Registered users → Manage**, set a user's personal storage quota in MiB or leave it blank for unlimited storage. The sum includes personal files in all active storage locations. Shared files have no per-user quota. Lowering the limit preserves existing files.
 
 ### Storage, backups, and transfer limits
 
 The default file root is `storage/`. Use a dedicated local volume such as NTFS on Windows or ext4 on Linux. The operating-system account running the service should control that directory and `instance/`. Run a single server process per storage root and database. Links, junctions, linked files, and special entries are excluded from the file manager. Files with Windows-incompatible names need to be renamed locally before the app can display them.
 
-To change the root in **Administration → Storage directory**, create a new empty directory outside the application and database directories, then save its absolute path. Stop the server, copy the UUID directories and any `shared/` directory to the new location, and restart. Leave the old copy in place until you verify the new one. The selected directory takes effect at restart. To override it at launch, set the `HOSTIT_STORAGE` environment variable to an existing absolute directory. Use `HOSTIT_INSTANCE` to override the directory containing SQLite.
+To change the root in **Administration → Primary storage directory**, create a new empty directory outside the application and database directories, then save its absolute path. Stop the server, copy the UUID directories and any `shared/` directory to the new location, and restart. Leave the old copy in place until you verify the new one. The selected directory takes effect at restart. To override it at launch, set the `HOSTIT_STORAGE` environment variable to an existing absolute directory. Use `HOSTIT_INSTANCE` to override the directory containing SQLite.
+
+Use **Administration → Additional storage locations** to add named directories on other drives. Each path must be an existing absolute directory separate from the primary and other locations. Connect the configured drives before starting the server. After restarting, use **Storage location** in the file browser to choose which directory to browse or upload to. Removing a location from configuration takes effect after restart and keeps its files on disk.
 
 Uploads default to a **20 GiB** per-file limit. Set `--max-upload-gib` when launching to change it. The browser sends files in sequence to keep temporary disk usage bounded by the current file. Allow room for the uploaded file and the HTTP server's temporary copy. Without JavaScript the form accepts up to 100 files per submission. Keep their combined size under the configured limit and allow room for another temporary copy. Overwrites are refused, including collisions between concurrent uploads. Moving between separate storage areas or across mounted filesystems is unsupported. A case-only rename on a case-insensitive filesystem may require an intermediate name. Interrupted uploads are temporary and cannot be resumed.
 
-Stop the server before backing up `instance/` and the active storage root. Restore both together to retain the account-to-directory mapping. Keep those files private because the database includes password hashes and the session signing key. If a filesystem error interrupts final removal of an already-confirmed folder deletion, the server log identifies the remaining directory under `.hostit-staging/`.
+Stop the server before backing up `instance/` and every active storage root. Restore them together to retain the account-to-directory mapping. Keep those files private because the database includes password hashes and the session signing key. If a filesystem error interrupts final removal of an already-confirmed folder deletion, the server log identifies the remaining directory under `.hostit-staging/`.
 
 ## Upgrade an existing installation
 
 1. Stop the old server and back up its `instance/` and `storage/` directories.
 2. Install the updated source and dependencies. If using a new project directory, copy the old `instance/storage.db` and `storage/` contents into it before first launch. Preserve the UUID directory names. The ZIP includes source files only.
-3. Start the server. It automatically creates the new SQLite tables for sessions, login limits, settings, and administrative logs. It preserves existing user rows, UUIDs, role numbers, password hashes, and the legacy `file` table. Existing files are read from the filesystem. Sign in again after the upgrade.
-4. Existing role `1` accounts are administrators. Legacy role `2` accounts still display **Server** and have the same storage access as regular users. If there is no administrator, use the console command above.
+3. Start the server. It automatically creates any missing SQLite tables, including those for quotas and storage locations. It preserves existing user rows, UUIDs, role numbers, password hashes, and the legacy `file` table. Existing files are read from the filesystem. Sign in again after the upgrade.
+4. Existing role `1` accounts are administrators. Existing role `2` accounts are **Server** accounts and now have administrator access. If there is no privileged account, use the console command above.
 
 ## Project layout
 
@@ -99,4 +105,4 @@ python -B -m unittest discover -s tests -v
 
 The suite covers sign-in and logout, role and owner authorization, storage permissions, legacy schema upgrades, range downloads, collision handling, nested file operations, configured roots, and persistence across restarts. It uses temporary data.
 
-All 17 tests passed on Windows with Python 3.14. The suite includes multi-file uploads with name conflicts and a 128 MiB transfer through the actual Waitress launcher, with a matching SHA-256 checksum after download. A Windows LAN smoke check confirmed Zeroconf service and IPv4 address resolution on the selected interface. Linux execution, discovery from a separate device, and live browser layout and progress remain unverified.
+All 20 tests passed on Windows with Python 3.14. The suite includes bulk deletion, quota enforcement across locations, Server role permissions, hostname configuration, and a 128 MiB Waitress transfer with a matching SHA-256 checksum after download. Linux execution, hostname discovery from a separate device, and live browser layout and progress remain unverified.

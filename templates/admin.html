@@ -22,7 +22,7 @@
                     <td data-label="Actions">
                         <div class="file-actions">
                             <a class="download-link" href="{{ url_for('files', scope='all', area=user.uuid_4) }}">Files</a>
-                            {% if user.id != g.user.id %}<a class="download-link" href="{{ url_for('admin_user', user_id=user.id) }}">Manage</a>{% endif %}
+                            {% if g.user.can_manage(user) %}<a class="download-link" href="{{ url_for('admin_user', user_id=user.id) }}">Manage</a>{% endif %}
                         </div>
                     </td>
                 </tr>
@@ -33,7 +33,7 @@
 </section>
 <section class="details-grid" aria-label="Storage configuration">
     <article class="panel">
-        <div class="panel-heading"><h2>Storage directory</h2></div>
+        <div class="panel-heading"><h2>Primary storage directory</h2></div>
         <div class="stack">
             <p>Current directory <code class="path-text">{{ storage_path }}</code></p>
             {% if storage_override %}<p><code>HOSTIT_STORAGE</code> controls this setting.</p>
@@ -57,6 +57,36 @@
             <button class="secondary-button" name="action" value="shared">Save sharing</button>
         </form>
     </article>
+</section>
+<section class="section-block panel" aria-labelledby="locations-heading">
+    <div class="panel-heading"><h2 id="locations-heading">Additional storage locations</h2></div>
+    {% if locations or volumes|length > 1 %}
+    {% set configured = locations|map(attribute='id')|list %}
+    <dl class="details">
+        {% for location in locations %}
+        <div>
+            <dt><strong>{{ location.name }}</strong><code class="path-text">{{ location.path }}</code>{% if location.id not in volumes %}Available after restart{% endif %}</dt>
+            <dd>
+                <form method="post" action="{{ url_for('admin_settings') }}">
+                    {{ csrf_field() }}
+                    <input type="hidden" name="location_id" value="{{ location.id }}">
+                    <button class="secondary-button" name="action" value="remove_location" aria-label="Remove {{ location.name }} storage location">Remove location</button>
+                </form>
+            </dd>
+        </div>
+        {% endfor %}
+        {% for id, volume in volumes.items() if id and id not in configured %}
+        <div><dt>{{ volume.name }}<code class="path-text">{{ volume.root }}</code></dt><dd>Removed after restart</dd></div>
+        {% endfor %}
+    </dl>
+    {% endif %}
+    <form method="post" action="{{ url_for('admin_settings') }}" class="stack">
+        {{ csrf_field() }}
+        <p>Enter an existing absolute directory path. Added and removed locations take effect after restart.</p>
+        <label>Location name <input name="name" maxlength="80" required></label>
+        <label>Directory <input name="path" required></label>
+        <button class="secondary-button" name="action" value="add_location">Add storage location</button>
+    </form>
 </section>
 <section class="section-block" aria-labelledby="activity-heading">
     <div class="section-heading"><h2 id="activity-heading">Administrative activity</h2><span>Latest 50 events</span></div>

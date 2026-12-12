@@ -1,6 +1,6 @@
 ﻿{% from "components.html" import disk_cards %}
 <section aria-labelledby="monitor-heading">
-    <div class="section-heading"><h2 id="monitor-heading">Server resources</h2></div>
+    <div class="section-heading"><h2 id="monitor-heading">Server resources</h2><span>Primary storage disk</span></div>
     {{ disk_cards(stats) }}
     <div class="metrics section-gap">
         <article class="metric"><div class="metric-label">CPU usage</div><strong>{{ cpu }}%</strong><progress value="{{ cpu }}" max="100" aria-label="CPU usage"></progress></article>

@@ -6,7 +6,7 @@
     <a class="primary-button" href="{{ url_for('files') }}">{{ icon('folder') }} Browse files</a>
 </section>
 <section aria-labelledby="overview-title">
-    <div class="section-heading"><h2 id="overview-title">Storage overview</h2><span>Server disk</span></div>
+    <div class="section-heading"><h2 id="overview-title">Storage overview</h2><span>Primary storage disk</span></div>
     {{ disk_cards(stats) }}
     <article class="panel usage-panel">
         <div class="panel-heading"><h3>Disk usage</h3><strong class="usage-number">{{ stats.percent }}%</strong></div>

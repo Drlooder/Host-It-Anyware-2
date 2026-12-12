@@ -1,12 +1,13 @@
 ﻿{% extends "base.html" %}
-{% from "components.html" import icon %}
+{% from "components.html" import icon, storage_picker %}
 {% set scope = 'all' %}
 {% block content %}
 <section class="welcome"><div><h1>All server files</h1><p>Browse storage by account or open shared and unassigned directories.</p></div></section>
+{{ storage_picker('all') }}
 {% if areas %}
 <div class="folder-grid">
     {% for key, title in areas %}
-    <a class="folder-card" href="{{ url_for('files', scope='all', area=key) }}">
+    <a class="folder-card" href="{{ file_url('files', 'all', key) }}">
         {{ icon('folder') }}<strong>{{ title }}</strong><span>{{ key }}</span>
     </a>
     {% endfor %}

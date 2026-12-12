@@ -80,9 +80,10 @@ def validate_root(value, project, default_root, instance):
 
 
 class Storage:
-    def __init__(self, root):
+    def __init__(self, root, *, lock=None, name="Primary storage"):
         self.root = Path(root)
-        self.lock = RLock()
+        self.lock = lock if lock is not None else RLock()
+        self.name = name
 
     def _check_root(self):
         try:
@@ -214,7 +215,7 @@ class Storage:
                     file.unlink()
             yield
 
-    def upload(self, key, folder, name, stream, max_bytes, on_publish):
+    def upload(self, key, folder, name, stream, max_bytes, on_publish, *, check_quota=None):
         name = validate_name(name)
         with self.lock:
             directory = self._directory(key, folder)
@@ -238,6 +239,10 @@ class Storage:
                 on_publish()
                 if not os.path.samestat(original, self._directory(key, folder).stat()):
                     raise FileNotFoundError("The destination folder changed during upload.")
+                if os.path.lexists(target):
+                    raise FileExistsError(target)
+                if check_quota is not None:
+                    check_quota(written)
                 if os.name == "nt":
                     partial.rename(target)
                 else:
@@ -269,12 +274,14 @@ class Storage:
                 raise FileExistsError(destination)
             source.rename(destination)
 
-    def delete(self, key, relative):
+    def delete(self, key, relative, *, file_only=False):
         with self.lock:
             path, info = self._locate(key, relative)
             if not stat.S_ISDIR(info.st_mode):
                 path.unlink()
                 return True
+            if file_only or not relative:
+                raise ValueError("Select files in the current folder to delete.")
             retired = self._staging() / f"delete-{uuid4().hex}"
             path.rename(retired)
         try:
@@ -283,6 +290,21 @@ class Storage:
             LOG.exception("A removed folder needs cleanup under %s.", retired)
             return False
         return True
+
+    def usage(self, key):
+        with self.lock:
+            try:
+                folders = [self._area(key)]
+            except FileNotFoundError:
+                return 0
+            total = 0
+            while folders:
+                for path, info in self._entries(folders.pop()):
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(path)
+                    else:
+                        total += info.st_size
+            return total
 
     def stats(self):
         self._check_root()

@@ -11,12 +11,22 @@
             <input type="hidden" name="target_uuid" value="{{ target.uuid_4 }}">
             <label>Rank
                 <select name="role" required>
-                    {% if target.role not in [0, 1] %}<option value="" selected disabled>{{ target.rank }} (current)</option>{% endif %}
-                    {% for role in [0, 1] %}<option value="{{ role }}"{% if role == target.role %} selected{% endif %}>{{ roles[role] }}</option>{% endfor %}
+                    {% if target.role not in allowed_roles %}<option value="" selected disabled>{{ target.rank }} (current)</option>{% endif %}
+                    {% for role in allowed_roles %}<option value="{{ role }}"{% if role == target.role %} selected{% endif %}>{{ roles[role] }}</option>{% endfor %}
                 </select>
             </label>
             <p>Changing the role signs this user out of all devices.</p>
             <button class="secondary-button" name="action" value="role">Save role</button>
+        </form>
+    </section>
+    <section class="panel">
+        <div class="panel-heading"><h2>Personal storage quota</h2></div>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <input type="hidden" name="target_uuid" value="{{ target.uuid_4 }}">
+            <label>Limit in MiB <input type="number" name="limit_mib" min="0" max="{{ max_quota_mib }}" step="1" value="{{ quota_mib }}" placeholder="Unlimited"></label>
+            <p>The limit applies across storage locations. Leave it blank for unlimited storage.</p>
+            <button class="secondary-button" name="action" value="quota">Save storage quota</button>
         </form>
     </section>
     <section class="panel">

@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ back_url }}">{{ icon('arrow') }} Back to folder</a>
 <section class="welcome">
-    <div><h1>Upload files</h1><p>{{ area_title }}{% if folder %} / {{ folder }}{% endif %}</p></div>
+    <div><h1>Upload files</h1><p>{% if g.storage_choices|length > 1 %}{{ g.storage_name }} · {% endif %}{{ area_title }}{% if folder %} / {{ folder }}{% endif %}</p></div>
 </section>
 <section class="panel form-panel">
     <form data-upload method="post" enctype="multipart/form-data"
@@ -13,6 +13,7 @@
             <span class="picker-icon">{{ icon('upload') }}</span>
             <label for="upload-file">Choose one or more files</label>
             <p id="file-help">Maximum file size {{ limit }}. Existing files keep their names and contents.</p>
+            {% if quota %}<p>Personal storage quota {{ quota.limit_bytes|format_size }} across all locations.</p>{% endif %}
             <input type="file" id="upload-file" name="file" aria-describedby="file-help" multiple required>
             <noscript><p>Choose up to {{ fallback_file_limit }} files. Keep their combined size under {{ limit }}.</p></noscript>
         </div>

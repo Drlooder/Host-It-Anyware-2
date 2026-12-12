@@ -1,0 +1,7 @@
+# Host It Anyware to-do list
+
+- [x] Delete multiple selected files from the same folder.
+- [x] Advertise `hostitanyware.local` by default on the LAN and allow a custom hostname.
+- [x] Let administrators set each user's personal storage quota or leave it unlimited.
+- [x] Support multiple named storage locations that users can choose in the file browser.
+- [x] Give Server accounts administrator access and let them change user and administrator ranks.

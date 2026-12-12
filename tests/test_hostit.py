@@ -1,4 +1,5 @@
 ﻿from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from hashlib import sha256
 from io import BytesIO
 from ipaddress import IPv4Network
@@ -15,9 +16,9 @@ from uuid import uuid4
 
 from werkzeug.security import generate_password_hash
 
-from app import create_app, provision_admin
+from app import MIB, create_app, main, provision_admin
 from database import db
-from models import LoginSession, User
+from models import LoginSession, StorageLocation, User
 from services.network import allowed_peer, mdns_hostname, select_listener
 from services.storage import CHUNK_SIZE, STAGING, Storage, UploadTooLarge
 
@@ -183,6 +184,98 @@ class AppTests(TestCase):
         self.assertEqual(response.status_code, 413)
         self.assertFalse((self.data / key / "oversize.txt").exists())
 
+    def test_bulk_delete_only_removes_selected_files_in_the_current_folder(self):
+        user, (_, key, _) = self.create_user("Alice")
+        folder = self.data / key / "Photos"
+        folder.mkdir()
+        (folder / "Subfolder").mkdir()
+        for name in ("first.txt", "second.txt", "keep.txt"):
+            (folder / name).write_bytes(b"content")
+        page = "/files?folder=Photos"
+        delete = "/files/delete?folder=Photos"
+        self.assertIn(b'value="first.txt"', user.get(page).data)
+        self.assertEqual(user.post(delete, data={"file": "first.txt", "confirm": "yes"}).status_code, 400)
+        self.assertEqual(self.post(user, delete, {"file": "first.txt"}, page).status_code, 400)
+        self.assertEqual(self.post(user, delete, {
+            "file": ["first.txt", "../escape.txt"], "confirm": "yes",
+        }, page).status_code, 400)
+        self.assertTrue((folder / "first.txt").is_file())
+        response = self.post(user, delete, {"file": ["first.txt", "second.txt"], "confirm": "yes"}, page)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, page)
+        self.assertIn(b"2 files deleted.", user.get(page).data)
+        response = self.post(user, delete, {"file": ["keep.txt", "Subfolder"], "confirm": "yes"}, page)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(b"Deleted 1 of 2 files.", user.get(page).data)
+        self.assertEqual([item.name for item in folder.iterdir()], ["Subfolder"])
+
+    def test_storage_locations_and_quota_across_restarts(self):
+        admin, _ = self.create_user("Admin", admin=True)
+        user, (user_id, key, _) = self.create_user("Alice")
+        destination = self.root / "archive"
+        destination.mkdir()
+        settings = "/admin/settings"
+        add = {"action": "add_location", "name": "Archive", "path": str(destination)}
+        self.assertEqual(self.post(admin, settings, dict(add, path=str(self.data)), "/admin").status_code, 400)
+        self.assertEqual(self.post(admin, settings, add, "/admin").status_code, 303)
+        self.assertEqual(self.post(admin, settings, add, "/admin").status_code, 409)
+        self.assertEqual(self.post(admin, settings, {"action": "shared", "shared": "on"}, "/admin").status_code, 303)
+        with self.app.app_context():
+            volume_id = db.session.scalar(db.select(StorageLocation.id))
+        volume = f"volume={volume_id}"
+        self.assertEqual(user.get(f"/files?{volume}").status_code, 404)
+        page = f"/admin/users/{user_id}"
+        quota = {"action": "quota", "target_uuid": key, "limit_mib": "1"}
+        self.assertEqual(self.post(admin, page, dict(quota, limit_mib="-1")).status_code, 400)
+        self.assertEqual(self.post(admin, page, quota).status_code, 303)
+        self.assertEqual(self.raw_upload(user, "primary.bin", b"a" * (MIB // 2)).status_code, 201)
+
+        restarted = self.make_app()
+        manager, owner = restarted.test_client(), restarted.test_client()
+        for fresh, old in ((manager, admin), (owner, user)):
+            fresh.set_cookie("hostit_session", old.get_cookie("hostit_session").value)
+        files = f"/files?{volume}"
+        self.assertIn(b"Archive</option>", owner.get(files).data)
+        self.assertNotIn(b"primary.bin", owner.get(files).data)
+        self.assertIn(b"Shared files", manager.get(f"/files?scope=all&{volume}").data)
+        self.assertEqual(manager.get(f"/files?scope=all&area=shared&{volume}").status_code, 200)
+        response = self.raw_upload(owner, "over.bin", b"b" * (MIB // 2 + 1), volume=volume_id)
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("personal storage quota", response.json["error"])
+        response = self.raw_upload(owner, "archive.bin", b"c" * (MIB // 2), volume=volume_id)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["next"], files)
+        self.assertEqual((destination / key / "archive.bin").stat().st_size, MIB // 2)
+        self.assertEqual(self.raw_upload(owner, "shared.bin", b"d", volume=volume_id, scope="shared").status_code, 201)
+        self.assertEqual(self.post(manager, page, dict(quota, limit_mib="")).status_code, 303)
+        self.assertEqual(self.raw_upload(owner, "extra.bin", b"e", volume=volume_id).status_code, 201)
+        with owner.get(f"/files/download/extra.bin?{volume}") as download:
+            self.assertEqual(download.data, b"e")
+        self.assertEqual(self.post(manager, settings, {
+            "action": "remove_location", "location_id": volume_id,
+        }, "/admin").status_code, 303)
+        self.assertEqual(owner.get(files).status_code, 200)
+        self.assertNotIn(volume_id, self.make_app().extensions["storage_volumes"])
+        self.assertTrue((destination / key / "extra.bin").is_file())
+
+    def test_lan_launcher_enables_hostname_by_default(self):
+        host = "192.168.50.23"
+        subnet = IPv4Network("192.168.50.0/24")
+        cases = [([], "hostitanyware.local"), (["--hostname", "files"], "files.local"), (["--no-mdns"], None)]
+        for flags, hostname in cases:
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["app.py", *flags]),
+                patch("app.select_listener", return_value=(host, subnet)),
+                patch("app.create_app", side_effect=lambda config: self.make_app(**config)),
+                patch("app.advertise", return_value=nullcontext()) as advertise,
+                patch("waitress.serve") as serve,
+            ):
+                main()
+                advertise.assert_called_once_with(host, 8000, hostname)
+                trusted = [host, hostname] if hostname else [host]
+                self.assertEqual(serve.call_args.args[0].config["TRUSTED_HOSTS"], trusted)
+
     def test_backend_access_link_and_host_protection(self):
         alice, (alice_id, key, _) = self.create_user("Alice")
         bob, _ = self.create_user("Bob")
@@ -301,7 +394,13 @@ class AppTests(TestCase):
         response.close()
         server = legacy.test_client()
         self.assertEqual(self.login(server, "Legacy Server", "oldpass").status_code, 303)
-        self.assertEqual(server.get("/admin").status_code, 403)
+        self.assertEqual(server.get("/admin").status_code, 200)
+        self.assertEqual(admin.get("/admin/users/8").status_code, 403)
+        self.assertEqual(self.post(admin, "/admin/users/8", {"action": "role", "role": "0"}, "/admin").status_code, 403)
+        self.assertEqual(self.post(server, "/admin/users/7", {
+            "action": "role", "role": "0", "target_uuid": key,
+        }).status_code, 303)
+        self.assertEqual(admin.get("/session/presence").status_code, 401)
         with sqlite3.connect(legacy_instance / "storage.db") as connection:
             self.assertEqual(connection.execute("SELECT password_hash, uuid_4 FROM user WHERE id = 7").fetchone(), (original_hash, key))
             self.assertEqual(connection.execute("SELECT count(*) FROM file").fetchone()[0], 1)

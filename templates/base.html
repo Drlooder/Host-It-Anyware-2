@@ -19,9 +19,9 @@
             </a>
             <nav aria-label="Workspace">
                 <a class="nav-link{% if request.endpoint == 'dashboard' %} active{% endif %}" href="{{ url_for('dashboard') }}">{{ icon('dashboard') }} Overview</a>
-                <a class="nav-link{% if scope == 'personal' %} active{% endif %}" href="{{ url_for('files') }}">{{ icon('folder') }} My files</a>
+                <a class="nav-link{% if scope == 'personal' %} active{% endif %}" href="{{ file_url('files', 'personal', '') }}">{{ icon('folder') }} My files</a>
                 {% if g.shared_enabled %}
-                <a class="nav-link{% if scope == 'shared' %} active{% endif %}" href="{{ url_for('files', scope='shared') }}">{{ icon('folder') }} Shared files</a>
+                <a class="nav-link{% if scope == 'shared' %} active{% endif %}" href="{{ file_url('files', 'shared', '') }}">{{ icon('folder') }} Shared files</a>
                 {% endif %}
                 {% if g.user.is_admin %}
                 <a class="nav-link{% if scope == 'all' or request.endpoint == 'admin' or request.endpoint == 'admin_user' %} active{% endif %}" href="{{ url_for('admin') }}">{{ icon('shield') }} Administration</a>
