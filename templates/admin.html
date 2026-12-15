@@ -1,5 +1,6 @@
 ﻿{% extends "base.html" %}
-{% from "components.html" import icon, csrf_field %}
+{% from "components.html" import icon, csrf_field, directory_field %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/directory-picker.js') }}" defer></script>{% endblock %}
 {% block content %}
 <section class="welcome">
     <div><h1>Administration</h1><p>Manage accounts, storage, and server activity.</p></div>
@@ -12,17 +13,18 @@
     <div class="section-heading"><h2 id="users-heading">Registered users</h2><span>{{ users|length }} accounts</span></div>
     <div class="file-table-wrap">
         <table class="file-table file-list">
-            <thead><tr><th scope="col">Username</th><th scope="col">Rank</th><th scope="col">Storage UUID</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Username</th><th scope="col">Rank</th><th scope="col">Active sessions</th><th scope="col">Storage UUID</th><th scope="col">Actions</th></tr></thead>
             <tbody>
                 {% for user in users %}
                 <tr>
                     <td data-label="Username"><strong>{{ user.username }}</strong>{% if user.id == g.user.id %} (you){% endif %}</td>
                     <td data-label="Rank">{{ user.rank }}</td>
+                    <td data-label="Active sessions">{{ session_counts.get(user.id, 0) }}</td>
                     <td data-label="Storage UUID"><code>{{ user.uuid_4 }}</code></td>
                     <td data-label="Actions">
                         <div class="file-actions">
                             <a class="download-link" href="{{ url_for('files', scope='all', area=user.uuid_4) }}">Files</a>
-                            {% if g.user.can_manage(user) %}<a class="download-link" href="{{ url_for('admin_user', user_id=user.id) }}">Manage</a>{% endif %}
+                            {% if g.user.can_manage(user) %}<a class="download-link" href="{{ url_for('admin_user', user_id=user.id) }}" aria-label="Manage {{ user.username }}’s role and sessions">Manage</a>{% endif %}
                         </div>
                     </td>
                 </tr>
@@ -41,7 +43,7 @@
             {% if pending_path and pending_path != storage_path %}<p>After restart <code class="path-text">{{ pending_path }}</code></p>{% endif %}
             <form method="post" action="{{ url_for('admin_settings') }}" class="stack">
                 {{ csrf_field() }}
-                <label>Directory after restart <input name="path" value="{{ pending_path or storage_path }}" required></label>
+                {{ directory_field('Directory after restart', 'primary-path', 'primary', pending_path or storage_path) }}
                 <p>Use an existing absolute path. To move data, stop the server and copy the contents to the new directory before starting it again.</p>
                 <button class="secondary-button" name="action" value="path">Save directory</button>
             </form>
@@ -52,10 +54,11 @@
         <div class="panel-heading"><h2>Shared storage</h2></div>
         <form method="post" action="{{ url_for('admin_settings') }}" class="stack">
             {{ csrf_field() }}
-            <label class="check"><input type="checkbox" name="shared"{% if g.shared_enabled %} checked{% endif %}> Enable shared storage</label>
-            <p>Any signed-in user can manage shared files when enabled. Turning it off keeps the contents on disk.</p>
+            <label class="check"><input type="checkbox" name="shared"{% if g.shared_enabled %} checked{% endif %}> Enable the open shared folder</label>
+            <p>Any signed-in user can manage files in the open shared folder.</p>
             <button class="secondary-button" name="action" value="shared">Save sharing</button>
         </form>
+        <div class="section-gap"><a class="secondary-button" href="{{ url_for('admin_shares') }}">Manage group shares</a></div>
     </article>
 </section>
 <section class="section-block panel" aria-labelledby="locations-heading">
@@ -84,7 +87,7 @@
         {{ csrf_field() }}
         <p>Enter an existing absolute directory path. Added and removed locations take effect after restart.</p>
         <label>Location name <input name="name" maxlength="80" required></label>
-        <label>Directory <input name="path" required></label>
+        {{ directory_field('Directory', 'additional-path', 'additional') }}
         <button class="secondary-button" name="action" value="add_location">Add storage location</button>
     </form>
 </section>
@@ -108,4 +111,5 @@
     </div>
     {% else %}<div class="empty-state">No administrative activity recorded yet.</div>{% endif %}
 </section>
+{% include "directory_picker.html" %}
 {% endblock %}

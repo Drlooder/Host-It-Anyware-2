@@ -18,7 +18,7 @@ from werkzeug.security import generate_password_hash
 
 from app import MIB, create_app, main, provision_admin
 from database import db
-from models import LoginSession, StorageLocation, User
+from models import SERVER, GroupShare, LoginSession, StorageLocation, User
 from services.network import allowed_peer, mdns_hostname, select_listener
 from services.storage import CHUNK_SIZE, STAGING, Storage, UploadTooLarge
 
@@ -79,6 +79,15 @@ class AppTests(TestCase):
             "X-Upload-Mode": "raw", "X-CSRF-Token": self.csrf(client, page),
             "Content-Type": "application/octet-stream",
         })
+
+    def create_share(self, manager, name, members, password=""):
+        response = self.post(manager, "/admin/shares/new", {
+            "action": "save", "name": name, "member": members, "password": password,
+        })
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        with self.app.app_context():
+            share = db.session.scalar(db.select(GroupShare).where(GroupShare.name == name))
+            return share.id, share.storage_key
 
     def test_registration_session_and_logout(self):
         self.assertEqual(self.client.get("/").location, "/auth")
@@ -261,20 +270,213 @@ class AppTests(TestCase):
     def test_lan_launcher_enables_hostname_by_default(self):
         host = "192.168.50.23"
         subnet = IPv4Network("192.168.50.0/24")
-        cases = [([], "hostitanyware.local"), (["--hostname", "files"], "files.local"), (["--no-mdns"], None)]
-        for flags, hostname in cases:
+        cases = [
+            ([], "hostitanyware.local", "http://hostitanyware.local:8000", "Advertised"),
+            (["--hostname", "files"], "files.local", None, "Could not advertise"),
+            (["--no-mdns"], None, None, "Disabled"),
+        ]
+        for flags, hostname, advertised_url, status in cases:
             with (
                 self.subTest(flags=flags),
                 patch("sys.argv", ["app.py", *flags]),
                 patch("app.select_listener", return_value=(host, subnet)),
                 patch("app.create_app", side_effect=lambda config: self.make_app(**config)),
-                patch("app.advertise", return_value=nullcontext()) as advertise,
+                patch("app.advertise", return_value=nullcontext(advertised_url)) as advertise,
                 patch("waitress.serve") as serve,
             ):
                 main()
                 advertise.assert_called_once_with(host, 8000, hostname)
                 trusted = [host, hostname] if hostname else [host]
-                self.assertEqual(serve.call_args.args[0].config["TRUSTED_HOSTS"], trusted)
+                config = serve.call_args.args[0].config
+                self.assertEqual(config["TRUSTED_HOSTS"], trusted)
+                self.assertEqual(config["LISTEN_ADDRESS"], host)
+                self.assertEqual(config["MDNS_HOSTNAME"], hostname)
+                self.assertEqual(config["MDNS_STATUS"], status)
+
+    def test_directory_picker_lists_local_folders_and_enforces_the_storage_rules(self):
+        manager, _ = self.create_user("Admin", admin=True)
+        member, _ = self.create_user("Alice")
+        available = self.root / "Available"
+        choice = available / "Archive"
+        choice.mkdir(parents=True)
+        (available / "file.txt").write_text("not a directory", encoding="utf-8")
+        endpoint = "/admin/directories"
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+        self.assertEqual(member.get(endpoint).status_code, 403)
+        self.assertEqual(manager.get("/admin").data.count(b"Browse server"), 2)
+        self.assertIn(str(self.root.anchor), [item["path"] for item in manager.get(endpoint).json["directories"]])
+
+        def browse(path, purpose="additional"):
+            return manager.get(endpoint, query_string={"path": str(path), "purpose": purpose})
+
+        self.assertEqual(browse("relative").status_code, 400)
+        self.assertEqual(browse(str(available / ".." / "instance")).status_code, 400)
+        self.assertEqual(browse(self.instance).status_code, 403)
+        self.assertEqual(browse(available / "missing").status_code, 404)
+        self.assertEqual(browse(available).json["directories"], [{"name": "Archive", "path": str(choice)}])
+        picked = browse(choice).json
+        self.assertTrue(picked["selectable"])
+        self.assertEqual(picked["parent"], str(available))
+        self.assertFalse(browse(self.data).json["selectable"])
+        primary = browse(self.data, "primary").json
+        self.assertTrue(primary["selectable"])
+        self.assertEqual(primary["directories"], [])
+        self.assertEqual(manager.get(endpoint, query_string={"purpose": "invalid"}).status_code, 400)
+        self.assertEqual(self.post(manager, "/admin/settings", {
+            "action": "add_location", "name": "Archive", "path": picked["path"],
+        }, "/admin").status_code, 303)
+        self.assertFalse(browse(choice).json["selectable"])
+
+    def test_server_information_and_additional_drive_capacity(self):
+        manager, _ = self.create_user("Admin", admin=True)
+        member, _ = self.create_user("Alice")
+        additional = self.root / "archive"
+        additional.mkdir()
+        self.assertEqual(self.post(manager, "/admin/settings", {
+            "action": "add_location", "name": "Archive drive", "path": str(additional),
+        }, "/admin").status_code, 303)
+        fresh = self.make_app(LISTEN_ADDRESS="192.168.50.23", MDNS_HOSTNAME="files.local", MDNS_STATUS="Advertised")
+        admin = fresh.test_client()
+        admin.set_cookie("hostit_session", manager.get_cookie("hostit_session").value)
+        with patch("app.monotonic", return_value=fresh.extensions["started_at"] + 125):
+            for page in ("/", "/admin", "/admin/status"):
+                response = admin.get(page)
+                self.assertEqual(response.status_code, 200)
+                for label in ("Archive drive", "0:02:05", "files.local", "192.168.50.23", "Advertised", "Python", sqlite3.sqlite_version):
+                    self.assertIn(label.encode(), response.data)
+        self.assertNotIn(b"System information", member.get("/").data)
+        additional.rmdir()
+        response = admin.get("/admin/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Drive unavailable", response.data)
+
+    def test_revoke_user_sessions_and_enforce_role_hierarchy(self):
+        manager, (admin_id, admin_key, _) = self.create_user("Admin", admin=True)
+        user, (user_id, user_key, _) = self.create_user("Alice")
+        second_device = self.app.test_client()
+        self.assertEqual(self.login(second_device, "Alice").status_code, 303)
+        page = f"/admin/users/{user_id}"
+        action = {"action": "revoke", "target_uuid": user_key}
+        self.assertIn(b"Revoke all sessions", manager.get(page).data)
+        self.assertEqual(manager.post(page, data=action).status_code, 400)
+        self.assertEqual(self.post(user, page, action, "/").status_code, 403)
+        self.assertEqual(self.post(manager, page, dict(action, target_uuid=admin_key)).status_code, 409)
+        self.assertEqual(self.post(manager, f"/admin/users/{admin_id}", {
+            "action": "role", "role": "0", "target_uuid": admin_key,
+        }, "/admin").status_code, 400)
+        self.assertEqual(self.post(manager, page, dict(action, action="role", role="2")).status_code, 403)
+        response = self.post(manager, page, action)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, page)
+        self.assertIn(b"no active sessions", manager.get(page).data)
+        for client in (user, second_device):
+            self.assertEqual(client.get("/session/presence").status_code, 401)
+        self.assertEqual(self.account("Alice")[2], 0)
+        self.assertEqual(self.login(user, "Alice").status_code, 303)
+        self.assertIn(b"Revoked user sessions", manager.get("/admin").data)
+
+        self.create_user("Operator")
+        provision_admin(self.app, "Operator", SERVER)
+        operator = self.app.test_client()
+        self.assertEqual(self.login(operator, "Operator").status_code, 303)
+        self.assertEqual(self.post(operator, page, dict(action, action="role", role="2")).status_code, 303)
+        self.assertEqual(self.account("Alice")[2], SERVER)
+        self.assertEqual(self.post(manager, page, action, "/admin").status_code, 403)
+
+    def test_password_protected_share_checks_membership_and_the_current_session(self):
+        manager, _ = self.create_user("Admin", admin=True)
+        alice, (_, alice_key, _) = self.create_user("Alice")
+        outsider, _ = self.create_user("Bob")
+        share_id, key = self.create_share(manager, "Family archive", [alice_key], "shared passphrase")
+        args = f"?scope=group&area={key}"
+        files = "/files" + args
+        unlock = f"/shares/{share_id}/unlock"
+        with self.app.app_context():
+            share = db.session.get(GroupShare, share_id)
+            self.assertTrue(share.password_hash.startswith("scrypt:"))
+            self.assertNotIn("shared passphrase", share.password_hash)
+        self.assertIn(b"Family archive", alice.get("/shares").data)
+        self.assertNotIn(b"Family archive", outsider.get("/shares").data)
+        self.assertEqual(outsider.get(unlock).status_code, 404)
+        self.assertEqual(outsider.get(files).status_code, 404)
+        self.assertEqual(alice.get(files).status_code, 403)
+        self.assertEqual(alice.post("/upload" + args + "&name=blocked.txt", data=b"blocked", headers={
+            "X-Upload-Mode": "raw", "X-CSRF-Token": self.csrf(alice, "/"),
+        }).status_code, 403)
+        self.assertEqual(self.post(alice, unlock, {"password": "wrong password"}).status_code, 401)
+        response = self.post(alice, unlock, {"password": "shared passphrase"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, files)
+        self.assertEqual(self.post(alice, "/create-folder" + args, {"name": "Photos"}, files).status_code, 303)
+        self.assertEqual(self.raw_upload(alice, "album.txt", b"family", scope="group", area=key, folder="Photos").status_code, 201)
+        with alice.get("/files/download/Photos/album.txt" + args) as download:
+            self.assertEqual(download.data, b"family")
+        self.assertEqual(outsider.get("/files/download/Photos/album.txt" + args).status_code, 404)
+        second_device = self.app.test_client()
+        self.assertEqual(self.login(second_device, "Alice").status_code, 303)
+        self.assertEqual(second_device.get("/files/download/Photos/album.txt" + args).status_code, 403)
+        with manager.get(f"/files/download/Photos/album.txt?scope=all&area={key}") as download:
+            self.assertEqual(download.data, b"family")
+
+        archive = self.root / "archive"
+        archive.mkdir()
+        self.assertEqual(self.post(manager, "/admin/settings", {
+            "action": "add_location", "name": "Archive", "path": str(archive),
+        }, "/admin").status_code, 303)
+        with self.app.app_context():
+            volume = db.session.scalar(db.select(StorageLocation.id))
+        device = self.make_app().test_client()
+        device.set_cookie("hostit_session", alice.get_cookie("hostit_session").value)
+        extra_folder = f"{files}&volume={volume}"
+        response = device.get(extra_folder)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f'name="area" value="{key}"'.encode(), response.data)
+        upload = self.raw_upload(device, "backup.txt", b"another drive", scope="group", area=key, volume=volume)
+        self.assertEqual(upload.status_code, 201)
+        self.assertEqual((archive / key / "backup.txt").read_bytes(), b"another drive")
+
+    def test_group_share_changes_revoke_access_and_preserve_files(self):
+        manager, _ = self.create_user("Admin", admin=True)
+        alice, (_, alice_key, _) = self.create_user("Alice")
+        bob, (_, bob_key, _) = self.create_user("Bob")
+        share_id, key = self.create_share(manager, "Project files", [alice_key, bob_key], "old share password")
+        unlock = f"/shares/{share_id}/unlock"
+        edit = f"/admin/shares/{share_id}"
+        files = f"/files?scope=group&area={key}"
+        settings = {"action": "save", "name": "Project files", "member": [alice_key, bob_key]}
+        for client in (alice, bob):
+            self.assertEqual(self.post(client, unlock, {"password": "old share password"}).status_code, 303)
+        self.assertEqual(self.raw_upload(alice, "draft.txt", b"keep this", scope="group", area=key).status_code, 201)
+        self.assertEqual(self.post(manager, edit, dict(settings, member=[bob_key])).status_code, 303)
+        self.assertEqual(alice.get(files).status_code, 404)
+        self.assertEqual(self.post(alice, "/files/delete?scope=group&area=" + key, {
+            "file": "draft.txt", "confirm": "yes",
+        }, "/").status_code, 404)
+        self.assertEqual(bob.get(files).status_code, 200)
+        self.assertEqual(self.post(manager, edit, settings).status_code, 303)
+        self.assertEqual(alice.get(files).status_code, 403)
+        self.assertEqual(self.post(manager, edit, dict(settings, password="new share password")).status_code, 303)
+        self.assertEqual(bob.get(files).status_code, 403)
+        self.assertEqual(self.post(bob, unlock, {"password": "old share password"}).status_code, 401)
+        self.assertEqual(self.post(bob, unlock, {"password": "new share password"}).status_code, 303)
+        self.assertEqual(self.post(manager, edit, dict(settings, clear_password="yes")).status_code, 303)
+        self.assertEqual(alice.get(files).status_code, 200)
+        self.assertEqual(self.post(manager, edit, {"action": "remove", "confirm": "wrong"}).status_code, 400)
+        self.assertEqual(self.post(manager, edit, {"action": "remove", "confirm": "Project files"}).status_code, 303)
+        self.assertEqual(bob.get(files).status_code, 404)
+        self.assertEqual((self.data / key / "draft.txt").read_bytes(), b"keep this")
+        self.assertIn(b"Unassigned storage", manager.get("/files?scope=all").data)
+
+    def test_share_password_attempts_are_rate_limited(self):
+        manager, _ = self.create_user("Admin", admin=True)
+        alice, (_, alice_key, _) = self.create_user("Alice")
+        share_id, _ = self.create_share(manager, "Limited", [alice_key], "group passphrase")
+        unlock = f"/shares/{share_id}/unlock"
+        for _ in range(5):
+            self.assertEqual(self.post(alice, unlock, {"password": "wrong password"}).status_code, 401)
+        response = self.post(alice, unlock, {"password": "group passphrase"})
+        self.assertEqual(response.status_code, 429)
+        self.assertGreater(int(response.headers["Retry-After"]), 0)
 
     def test_backend_access_link_and_host_protection(self):
         alice, (alice_id, key, _) = self.create_user("Alice")

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "components.html" import icon, csrf_field %}
+{% block content %}
+<a class="back-link" href="{{ url_for('shares') }}">{{ icon('arrow') }} Back to group shares</a>
+<section class="welcome"><div><h1>{{ share_name }}</h1><p>Enter this space’s password to unlock it for your current sign-in.</p></div></section>
+<section class="panel form-panel">
+    {% if error %}<div class="message error" role="alert">{{ error }}</div>{% endif %}
+    <form action="{{ url_for('unlock_share', share_id=share_id) }}" method="post" class="stack">
+        {{ csrf_field() }}
+        <label>Share password <input type="password" name="password" autocomplete="off" maxlength="256" required></label>
+        <button class="primary-button">Unlock share</button>
+    </form>
+</section>
+{% endblock %}

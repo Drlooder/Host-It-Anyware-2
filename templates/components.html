@@ -18,7 +18,7 @@
 {% if g.storage_choices|length > 1 %}
 <form class="actions storage-picker" action="{{ url_for('files') }}" method="get">
     {% if scope != 'personal' %}<input type="hidden" name="scope" value="{{ scope }}">{% endif %}
-    {% if scope == 'all' and key %}<input type="hidden" name="area" value="{{ key }}">{% endif %}
+    {% if scope in ('all', 'group') and key %}<input type="hidden" name="area" value="{{ key }}">{% endif %}
     <label class="stack">Storage location
         <select name="volume">
             {% for id, label in g.storage_choices %}<option value="{{ id }}"{% if id == g.volume_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -27,6 +27,14 @@
     <button class="secondary-button" type="submit">Open storage</button>
 </form>
 {% endif %}
+{% endmacro %}
+
+{% macro directory_field(label, input_id, purpose, value='') %}
+<div class="directory-field">
+    <label for="{{ input_id }}">{{ label }}<input id="{{ input_id }}" name="path" value="{{ value }}" autocomplete="off" spellcheck="false" required></label>
+    <button type="button" class="secondary-button" data-directory-input="{{ input_id }}"
+        data-directory-purpose="{{ purpose }}" aria-haspopup="dialog" aria-controls="directory-picker" hidden>Browse server</button>
+</div>
 {% endmacro %}
 
 {% macro folder_path(root_url, area_title, breadcrumbs, parent_url) %}

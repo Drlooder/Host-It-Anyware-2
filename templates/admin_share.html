@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "components.html" import icon, csrf_field %}
+{% block content %}
+<a class="back-link" href="{{ url_for('admin_shares') }}">{{ icon('arrow') }} Back to group shares</a>
+<section class="welcome"><div><h1>{{ share.name if share else 'Create group share' }}</h1></div></section>
+<section class="panel form-panel">
+    <form method="post" class="stack">
+        {{ csrf_field() }}
+        <label>Share name <input name="name" value="{{ share.name if share else '' }}" maxlength="80" required></label>
+        <fieldset class="member-list stack">
+            <legend>Members</legend>
+            {% for user in users %}
+            <label class="check"><input type="checkbox" name="member" value="{{ user.uuid_4 }}"{% if user.id in members %} checked{% endif %}> {{ user.username }}</label>
+            {% endfor %}
+        </fieldset>
+        {% if share and share.password_hash %}
+        <label>New share password <input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="256"></label>
+        <label class="check"><input type="checkbox" name="clear_password" value="yes"> Remove the current password</label>
+        <p>Leave the password field blank to keep the current password. A password change locks the share for signed-in members.</p>
+        {% else %}
+        <label>Share password (optional) <input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="256"></label>
+        <p>Choose 10 to 256 characters if members should unlock the space with a password.</p>
+        {% endif %}
+        <p>Administrators can still inspect files through All server files.</p>
+        <button class="primary-button" name="action" value="save">{{ 'Save changes' if share else 'Create share' }}</button>
+    </form>
+</section>
+{% if share %}
+<section class="section-block panel form-panel">
+    <div class="panel-heading"><h2>Remove group share</h2></div>
+    <form method="post" class="stack">
+        {{ csrf_field() }}
+        <p>Removing the share ends member access. Its files remain on disk and available to administrators.</p>
+        <label>Type {{ share.name }} to confirm <input name="confirm" maxlength="80" autocomplete="off" required></label>
+        <button class="delete-button" name="action" value="remove">Remove share</button>
+    </form>
+</section>
+{% endif %}
+{% endblock %}

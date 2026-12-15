@@ -1,7 +1,6 @@
 # Host It Anyware to-do list
 
-- [x] Delete multiple selected files from the same folder.
-- [x] Advertise `hostitanyware.local` by default on the LAN and allow a custom hostname.
-- [x] Let administrators set each user's personal storage quota or leave it unlimited.
-- [x] Support multiple named storage locations that users can choose in the file browser.
-- [x] Give Server accounts administrator access and let them change user and administrator ranks.
+- [x] Server Directory Picker UI. Build a visual folder-browser modal in Administration (with manual path fallback) so admins can click through server directories instead of typing paths manually.
+- [x] Admin Role & Session Management. Add UI controls in Administration → Registered users to promote/demote roles (User, Admin, Server) and revoke active user sessions, with safeguards against demoting yourself or the last admin.
+- [x] Password-Protected Group Shares. Extend the open shared folder with named shared spaces supporting member lists and optional scrypt-hashed access passwords.
+- [x] Expanded Server Hardware & System Info. Display per-drive capacity for additional storage locations, server uptime, active LAN IP and mDNS hostname status, and Python and SQLite versions on the dashboard.

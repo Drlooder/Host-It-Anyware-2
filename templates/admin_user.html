@@ -30,6 +30,26 @@
         </form>
     </section>
     <section class="panel">
+        <div class="panel-heading"><h2>Active sessions</h2></div>
+        {% if sessions %}
+        <ul class="session-list">
+            {% for login in sessions %}
+            <li>
+                <strong>{{ login.address }}</strong>
+                <span>Last seen {{ login.last_seen|timestamp }}</span>
+                <span>Expires {{ login.expires_at|timestamp }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        <form method="post" class="stack">
+            {{ csrf_field() }}
+            <input type="hidden" name="target_uuid" value="{{ target.uuid_4 }}">
+            <p>Revoking sessions signs this user out on every device. They can sign in again.</p>
+            <button class="secondary-button" name="action" value="revoke">Revoke all sessions</button>
+        </form>
+        {% else %}<p>This user has no active sessions.</p>{% endif %}
+    </section>
+    <section class="panel">
         <div class="panel-heading"><h2>Delete account</h2></div>
         <form method="post" class="stack">
             {{ csrf_field() }}

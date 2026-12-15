@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "components.html" import icon %}
+{% block content %}
+<section class="welcome">
+    <div><h1>Group shares</h1><p>Open the shared spaces you belong to.</p></div>
+    {% if g.user.is_admin %}<a class="secondary-button" href="{{ url_for('admin_shares') }}">Manage group shares</a>{% endif %}
+</section>
+{% if shares %}
+<div class="folder-grid">
+    {% for share in shares %}
+    {% set locked = share.password_hash and share.id not in unlocked %}
+    <a class="folder-card" href="{{ url_for('unlock_share', share_id=share.id) if locked else file_url('files', 'group', share.storage_key) }}">
+        {{ icon('shield' if locked else 'folder') }}<strong>{{ share.name }}</strong>
+        <span>{{ 'Password required' if locked else 'Unlocked for this session' if share.password_hash else 'Members only' }}</span>
+    </a>
+    {% endfor %}
+</div>
+{% else %}<div class="empty-state">You have no group shares. An administrator can add you to one.</div>{% endif %}
+{% endblock %}

@@ -48,6 +48,7 @@ def current_login():
 
 def load_login():
     login = current_login()
+    g.login = login
     g.user = login.user if login else None
     if login is None:
         if "login" in session:
@@ -95,7 +96,7 @@ def end_login():
 
 
 def revoke_logins(user_id):
-    db.session.execute(db.delete(LoginSession).where(LoginSession.user_id == user_id))
+    return db.session.execute(db.delete(LoginSession).where(LoginSession.user_id == user_id)).rowcount
 
 
 def csrf_token():
@@ -115,13 +116,25 @@ def verify_csrf():
 
 
 def reserve_login_attempt(username):
-    now = int(time())
     ip = request.remote_addr
-    limits = [
+    return reserve_attempt([
         (token_hash(f"ip:{ip}"), 30),
         (token_hash(f"login:{ip}:{username.casefold()}"), 5),
-    ]
+    ])
+
+
+def reserve_share_attempt(share_id):
+    ip = request.remote_addr
+    return reserve_attempt([
+        (token_hash(f"shares-ip:{ip}"), 30),
+        (token_hash(f"share:{share_id}:{ip}"), 5),
+    ])
+
+
+def reserve_attempt(limits):
+    now = int(time())
     # The write transaction makes parallel submissions count against the same limit.
+    db.session.rollback()
     db.session.execute(text("BEGIN IMMEDIATE"))
     db.session.execute(db.delete(LoginBucket).where(LoginBucket.expires_at <= now))
     buckets = [(db.session.get(LoginBucket, key), key, limit) for key, limit in limits]

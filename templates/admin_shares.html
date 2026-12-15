@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "components.html" import icon %}
+{% block content %}
+<a class="back-link" href="{{ url_for('admin') }}">{{ icon('arrow') }} Back to administration</a>
+<section class="welcome">
+    <div><h1>Manage group shares</h1><p>Choose members and whether they need a share password.</p></div>
+    <a class="primary-button" href="{{ url_for('admin_share') }}">{{ icon('folder-plus') }} Create group share</a>
+</section>
+{% if shares %}
+<div class="file-table-wrap">
+    <table class="file-table file-list">
+        <thead><tr><th scope="col">Share</th><th scope="col">Members</th><th scope="col">Access</th><th scope="col">Actions</th></tr></thead>
+        <tbody>
+            {% for share in shares %}
+            <tr>
+                <td data-label="Share"><strong>{{ share.name }}</strong></td>
+                <td data-label="Members">{{ counts.get(share.id, 0) }}</td>
+                <td data-label="Access">{{ 'Membership and password' if share.password_hash else 'Membership' }}</td>
+                <td data-label="Actions">
+                    <div class="file-actions">
+                        <a class="download-link" href="{{ url_for('admin_share', share_id=share.id) }}" aria-label="Manage {{ share.name }}">Manage</a>
+                        <a class="download-link" href="{{ file_url('files', 'all', share.storage_key) }}" aria-label="Browse {{ share.name }} files">Files</a>
+                    </div>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}<div class="empty-state">No group shares have been created.</div>{% endif %}
+{% endblock %}

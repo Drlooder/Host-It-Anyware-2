@@ -1,0 +1,32 @@
+<section class="section-block panel" aria-labelledby="system-info-heading">
+    <div class="panel-heading"><h2 id="system-info-heading">System information</h2></div>
+    <dl class="details">
+        <div><dt>Server uptime</dt><dd>{{ system.uptime }}</dd></div>
+        <div><dt>Listening IPv4 address</dt><dd><code>{{ system.listen_address }}</code></dd></div>
+        <div><dt>mDNS</dt><dd>{% if system.mdns_hostname %}<code>{{ system.mdns_hostname }}</code> · {% endif %}{{ system.mdns_status }}</dd></div>
+        <div><dt>Python</dt><dd>{{ system.python }}</dd></div>
+        <div><dt>SQLite</dt><dd>{{ system.sqlite }}</dd></div>
+    </dl>
+</section>
+{% if system.additional_storage %}
+<section class="section-block" aria-labelledby="capacity-heading">
+    <div class="section-heading"><h2 id="capacity-heading">Additional storage capacity</h2><span>Locations on the same drive share capacity</span></div>
+    <div class="file-table-wrap">
+        <table class="file-table file-list">
+            <thead><tr><th scope="col">Location</th><th scope="col">Total</th><th scope="col">Used</th><th scope="col">Available</th></tr></thead>
+            <tbody>
+                {% for name, capacity in system.additional_storage %}
+                <tr>
+                    <td data-label="Location"><strong>{{ name }}</strong></td>
+                    {% if capacity %}
+                    <td data-label="Total">{{ capacity.total }}</td>
+                    <td data-label="Used">{{ capacity.used }}</td>
+                    <td data-label="Available">{{ capacity.free }}</td>
+                    {% else %}<td colspan="3">Drive unavailable</td>{% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}

@@ -7,6 +7,7 @@
     <title>{{ page_title }} | Host It Anyware</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
     {% if g.user %}<script src="{{ url_for('static', filename='js/workspace.js') }}" defer></script>{% endif %}
+    {% block scripts %}{% endblock %}
 </head>
 <body{% if g.user %} data-presence="{{ url_for('presence') }}"{% endif %}>
     {% include "icons.html" %}
@@ -23,8 +24,9 @@
                 {% if g.shared_enabled %}
                 <a class="nav-link{% if scope == 'shared' %} active{% endif %}" href="{{ file_url('files', 'shared', '') }}">{{ icon('folder') }} Shared files</a>
                 {% endif %}
+                <a class="nav-link{% if scope == 'group' or request.endpoint in ('shares', 'unlock_share') %} active{% endif %}" href="{{ url_for('shares') }}">{{ icon('folder') }} Group shares</a>
                 {% if g.user.is_admin %}
-                <a class="nav-link{% if scope == 'all' or request.endpoint == 'admin' or request.endpoint == 'admin_user' %} active{% endif %}" href="{{ url_for('admin') }}">{{ icon('shield') }} Administration</a>
+                <a class="nav-link{% if scope == 'all' or request.endpoint in ('admin', 'admin_user', 'admin_shares', 'admin_share') %} active{% endif %}" href="{{ url_for('admin') }}">{{ icon('shield') }} Administration</a>
                 {% endif %}
             </nav>
             <form class="sidebar-bottom" action="{{ url_for('logout') }}" method="post">

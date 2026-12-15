@@ -47,18 +47,20 @@ The server accepts connections from the selected private IPv4 subnet and validat
 - **My files** opens your personal UUID directory. Inside any folder you can upload, create a subfolder, download, rename, move, and delete. Choose several files on the upload page to send them with one click and track overall progress. Files with conflicting names are reported individually while other files can finish. Downloads support HTTP byte ranges.
 - **Manage** opens a file or folder's actions. For a move, enter a destination relative to the current storage area's root, for example `Photos/2026`. Use a blank destination for its root. To delete a folder and everything in it, tick the confirmation box and submit.
 - To delete several files in one folder, select their checkboxes, confirm the deletion, and choose **Delete selected files**.
-- **Administration** displays disk, CPU, memory, active sessions, recently connected users, registered accounts, and activity. Active sessions are unexpired sign-ins. The connection count shows distinct users active in the last two minutes, including heartbeats from visible pages. Sessions expire 12 hours after sign-in.
+- **Administration** displays disk, CPU, memory, active sessions, recently connected users, registered accounts, and activity. Active sessions are unexpired sign-ins. The connection count shows distinct users active in the last two minutes, including heartbeats from visible pages. Sessions expire 12 hours after sign-in. Administrators can also see server uptime, the listening IPv4 address, mDNS status, Python and SQLite versions, and per-location drive capacity in **Overview** and **Administration**.
+- In **Administration → Registered users → Manage**, change a user’s rank or revoke their sessions to sign them out on all devices. Rank changes revoke their sessions too. A Server account is required to assign the Server rank or manage another Server account. You cannot change your own rank or remove the last account with administrator access.
 - **All server files** lets administrators browse and download or delete contents in any UUID or shared directory. The registered-user list provides direct links. Deleting an account requires typing its username. Its sessions end immediately and its files stay in the UUID directory, listed as unassigned storage. Administrators can manage other accounts and cannot change or delete their own from the dashboard.
-- **Shared storage** is off initially. An administrator can enable it from the dashboard. Any authenticated user can upload, edit, move, or delete items in the shared area. Disabling it preserves its contents.
+- The **open shared folder** is off initially. An administrator can enable it from the dashboard so any authenticated user can manage its files. Disabling it preserves its contents.
+- In **Administration → Manage group shares**, create named spaces, select members, and optionally set a password. Members open their spaces from **Group shares**. A password-protected space stays unlocked for that sign-in, until an administrator changes the password or removes the member. Administrators can inspect files in **All server files**. Removing a group share closes member access and keeps its files on disk.
 - In **Administration → Registered users → Manage**, set a user's personal storage quota in MiB or leave it blank for unlimited storage. The sum includes personal files in all active storage locations. Shared files have no per-user quota. Lowering the limit preserves existing files.
 
 ### Storage, backups, and transfer limits
 
 The default file root is `storage/`. Use a dedicated local volume such as NTFS on Windows or ext4 on Linux. The operating-system account running the service should control that directory and `instance/`. Run a single server process per storage root and database. Links, junctions, linked files, and special entries are excluded from the file manager. Files with Windows-incompatible names need to be renamed locally before the app can display them.
 
-To change the root in **Administration → Primary storage directory**, create a new empty directory outside the application and database directories, then save its absolute path. Stop the server, copy the UUID directories and any `shared/` directory to the new location, and restart. Leave the old copy in place until you verify the new one. The selected directory takes effect at restart. To override it at launch, set the `HOSTIT_STORAGE` environment variable to an existing absolute directory. Use `HOSTIT_INSTANCE` to override the directory containing SQLite.
+To change the root in **Administration → Primary storage directory**, create a new empty directory outside the application and database directories. Use **Browse server** to pick it, or enter its absolute path, then save. Stop the server, copy the UUID directories, any `group-…/` directories, and any `shared/` directory to the new location, and restart. Leave the old copy in place until you verify the new one. To override the location at launch, set the `HOSTIT_STORAGE` environment variable to an existing absolute directory. Use `HOSTIT_INSTANCE` to override the directory containing SQLite.
 
-Use **Administration → Additional storage locations** to add named directories on other drives. Each path must be an existing absolute directory separate from the primary and other locations. Connect the configured drives before starting the server. After restarting, use **Storage location** in the file browser to choose which directory to browse or upload to. Removing a location from configuration takes effect after restart and keeps its files on disk.
+Use **Administration → Additional storage locations** to add named directories on other drives. The directory picker and manual path entry are available here too. Each path must be an existing absolute directory separate from the primary and other locations. Connect the configured drives before starting the server. After restarting, use **Storage location** in the file browser to choose which directory to browse or upload to. Removing a location from configuration takes effect after restart and keeps its files on disk.
 
 Uploads default to a **20 GiB** per-file limit. Set `--max-upload-gib` when launching to change it. The browser sends files in sequence to keep temporary disk usage bounded by the current file. Allow room for the uploaded file and the HTTP server's temporary copy. Without JavaScript the form accepts up to 100 files per submission. Keep their combined size under the configured limit and allow room for another temporary copy. Overwrites are refused, including collisions between concurrent uploads. Moving between separate storage areas or across mounted filesystems is unsupported. A case-only rename on a case-insensitive filesystem may require an intermediate name. Interrupted uploads are temporary and cannot be resumed.
 
@@ -68,7 +70,7 @@ Stop the server before backing up `instance/` and every active storage root. Res
 
 1. Stop the old server and back up its `instance/` and `storage/` directories.
 2. Install the updated source and dependencies. If using a new project directory, copy the old `instance/storage.db` and `storage/` contents into it before first launch. Preserve the UUID directory names. The ZIP includes source files only.
-3. Start the server. It automatically creates any missing SQLite tables, including those for quotas and storage locations. It preserves existing user rows, UUIDs, role numbers, password hashes, and the legacy `file` table. Existing files are read from the filesystem. Sign in again after the upgrade.
+3. Start the server. It automatically creates any missing SQLite tables, including those for quotas, storage locations, group shares, membership, and session unlocks. It preserves existing user rows, UUIDs, role numbers, password hashes, and the legacy `file` table. Existing files are read from the filesystem. Sign in again after the upgrade.
 4. Existing role `1` accounts are administrators. Existing role `2` accounts are **Server** accounts and now have administrator access. If there is no privileged account, use the console command above.
 
 ## Project layout
@@ -81,13 +83,15 @@ Host It Anyware/
 ├── services/
 │   ├── accounts.py         Sessions, CSRF, login limits, audit helpers
 │   ├── network.py          IPv4 interface selection and mDNS
+│   ├── shares.py           Group membership and file access
 │   └── storage.py          Filesystem operations
 ├── static/
 │   ├── css/                Authentication and workspace styles
-│   └── js/                 Upload progress and status refresh
+│   └── js/                 Upload progress, status refresh, and directory picker
 ├── templates/              Jinja pages and shared components
 ├── tests/                  Regression suite
 ├── requirements.txt
+├── todo
 └── README.md
 ```
 
@@ -105,4 +109,4 @@ python -B -m unittest discover -s tests -v
 
 The suite covers sign-in and logout, role and owner authorization, storage permissions, legacy schema upgrades, range downloads, collision handling, nested file operations, configured roots, and persistence across restarts. It uses temporary data.
 
-All 20 tests passed on Windows with Python 3.14. The suite includes bulk deletion, quota enforcement across locations, Server role permissions, hostname configuration, and a 128 MiB Waitress transfer with a matching SHA-256 checksum after download. Linux execution, hostname discovery from a separate device, and live browser layout and progress remain unverified.
+All 26 tests passed on Windows with Python 3.14. The suite includes directory browsing, role and session management, group share permissions, missing-drive reporting, and a 128 MiB Waitress transfer with a matching SHA-256 checksum after download. Linux execution, hostname discovery from a separate device, and live browser behavior remain unverified.

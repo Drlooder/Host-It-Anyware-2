@@ -9,8 +9,11 @@ from tempfile import NamedTemporaryFile
 from threading import RLock
 from uuid import UUID, uuid4
 
+import psutil
+
 
 SHARED = "shared"
+GROUP_PREFIX = "group-"
 CHUNK_SIZE = 1024 * 1024
 STAGING = ".hostit-staging"
 LOG = logging.getLogger(__name__)
@@ -36,7 +39,8 @@ def area_key(value):
     if value == SHARED:
         return value
     try:
-        if value == str(UUID(value)):
+        identity = value.removeprefix(GROUP_PREFIX)
+        if identity == str(UUID(identity)):
             return value
     except (ValueError, TypeError, AttributeError):
         pass
@@ -77,6 +81,48 @@ def validate_root(value, project, default_root, instance):
     ):
         raise ValueError("Choose a dedicated directory outside the application and database folders.")
     return resolved
+
+
+def directory_choices(value, *, protected, terminal):
+    """List real local directories without descending into application or storage data."""
+    if os.name == "nt":
+        roots = sorted({
+            Path(partition.mountpoint).anchor for partition in psutil.disk_partitions()
+            if Path(partition.mountpoint).is_absolute()
+            and not Path(partition.mountpoint).drive.startswith("\\")
+            and "remote" not in partition.opts.split(",")
+        })
+    else:
+        roots = ["/"]
+    if not value:
+        return dict(path="", parent="", directories=[dict(name=root, path=root) for root in roots])
+
+    path = Path(value)
+    if not path.is_absolute() or path.anchor.casefold() not in {root.casefold() for root in roots} or ".." in path.parts:
+        raise ValueError("Choose an absolute directory on a local drive.")
+    if path not in terminal and any(path.is_relative_to(root) for root in protected):
+        raise PermissionError(path)
+    for ancestor in (*reversed(path.parents), path):
+        if not stat.S_ISDIR(_checked_stat(ancestor).st_mode):
+            raise NotADirectoryError(ancestor)
+    directory = path.resolve(strict=True)
+    if directory not in terminal and any(directory.is_relative_to(root) for root in protected):
+        raise PermissionError(directory)
+
+    directories = []
+    if directory not in terminal:
+        for child in directory.iterdir():
+            if child not in terminal and any(child.is_relative_to(root) for root in protected):
+                continue
+            try:
+                if stat.S_ISDIR(_checked_stat(child).st_mode):
+                    directories.append(dict(name=child.name, path=str(child)))
+            except (OSError, ValueError):
+                continue
+    parent = str(directory.parent) if directory.parent != directory else ""
+    if any(directory.parent.is_relative_to(root) for root in protected):
+        parent = ""
+    return dict(path=str(directory), parent=parent, directories=sorted(directories, key=lambda item: item["name"].casefold()))
 
 
 class Storage:

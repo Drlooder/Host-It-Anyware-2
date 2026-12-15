@@ -7,11 +7,13 @@
 </section>
 <section aria-labelledby="overview-title">
     <div class="section-heading"><h2 id="overview-title">Storage overview</h2><span>Primary storage disk</span></div>
+    {% if stats %}
     {{ disk_cards(stats) }}
     <article class="panel usage-panel">
         <div class="panel-heading"><h3>Disk usage</h3><strong class="usage-number">{{ stats.percent }}%</strong></div>
         <progress max="100" value="{{ stats.percent }}" aria-label="Disk usage"></progress>
     </article>
+    {% else %}<div class="empty-state">Primary storage disk is unavailable.</div>{% endif %}
 </section>
 <section class="details-grid" aria-label="Account and storage access">
     <article class="panel">
@@ -31,4 +33,5 @@
         </div>
     </article>
 </section>
+{% if system %}{% include "system_info.html" %}{% endif %}
 {% endblock %}

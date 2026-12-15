@@ -1,0 +1,17 @@
+<dialog class="panel directory-dialog" id="directory-picker" aria-labelledby="directory-picker-title"
+    data-directory-picker="{{ url_for('admin_directories') }}">
+    <div class="stack">
+        <h2 id="directory-picker-title">Choose a server directory</h2>
+        <div class="actions">
+            <button type="button" class="secondary-button" data-directory-roots>Local drives</button>
+            <button type="button" class="secondary-button" data-directory-parent disabled>Parent folder</button>
+        </div>
+        <code class="path-text" data-directory-current tabindex="-1"></code>
+        <p data-directory-status role="status"></p>
+        <ul class="directory-list" data-directory-list aria-label="Directories"></ul>
+        <div class="actions">
+            <button type="button" class="primary-button" data-directory-select disabled>Use this folder</button>
+            <form method="dialog"><button class="secondary-button">Cancel</button></form>
+        </div>
+    </div>
+</dialog>
